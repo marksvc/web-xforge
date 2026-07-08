@@ -2,6 +2,7 @@ import { Routes } from '@angular/router';
 import { AuthGuard } from 'xforge-common/auth.guard';
 import { SystemAdminAuthGuard } from 'xforge-common/system-admin-auth.guard';
 import { SystemAdministrationComponent } from 'xforge-common/system-administration/system-administration.component';
+import { BlankPageComponent } from './shared/blank-page/blank-page.component';
 import { CheckingOverviewComponent } from './checking/checking-overview/checking-overview.component';
 import { CheckingComponent } from './checking/checking/checking.component';
 import { ConnectProjectComponent } from './connect-project/connect-project.component';
@@ -27,15 +28,16 @@ import {
   UsersAuthGuard
 } from './shared/project-router.guard';
 import { SyncComponent } from './sync/sync.component';
+import { ConfigureSourcesComponent } from './translate/draft-generation/configure-sources/configure-sources.component';
 import { DraftGenerationComponent } from './translate/draft-generation/draft-generation.component';
 import { DraftOnboardingFormComponent } from './translate/draft-generation/draft-signup-form/draft-onboarding-form.component';
-import { DraftSourcesComponent } from './translate/draft-generation/draft-sources/draft-sources.component';
 import { DraftUsfmFormatComponent } from './translate/draft-generation/draft-usfm-format/draft-usfm-format.component';
 import { EditorComponent } from './translate/editor/editor.component';
 import { TranslateOverviewComponent } from './translate/translate-overview/translate-overview.component';
 import { UsersComponent } from './users/users.component';
 
 export const APP_ROUTES: Routes = [
+  { path: 'blank-page', component: BlankPageComponent },
   { path: 'callback/auth0', component: MyProjectsComponent, canActivate: [AuthGuard] },
   { path: 'connect-project', component: ConnectProjectComponent, canActivate: [AuthGuard] },
   { path: 'login', redirectTo: 'projects', pathMatch: 'full' },
@@ -67,8 +69,8 @@ export const APP_ROUTES: Routes = [
     canDeactivate: [DraftNavigationAuthGuard]
   },
   {
-    path: 'projects/:projectId/draft-generation/sources',
-    component: DraftSourcesComponent,
+    path: 'projects/:projectId/draft-generation/configure-sources',
+    component: ConfigureSourcesComponent,
     canActivate: [NmtDraftAuthGuard],
     canDeactivate: [DraftNavigationAuthGuard]
   },

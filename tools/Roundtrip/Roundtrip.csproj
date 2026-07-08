@@ -12,13 +12,15 @@
     -->
     <UseRidGraph>true</UseRidGraph>
     <UserSecretsId>4d0606c3-0fc7-4d76-b43b-236485004e81</UserSecretsId>
+    <!-- Do not display NuGet package vulnerabilities as errors -->
+    <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="ParatextData" Version="9.5.0.24" />
     <PackageReference Include="ParatextData.Tests" Version="9.5.0.19" />
     <!-- Fix a vulnerable dependency of ParatextData 9.5.0.24 -->
-    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.6" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.9" />
   </ItemGroup>
 
   <ItemGroup>

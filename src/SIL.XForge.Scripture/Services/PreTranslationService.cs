@@ -1,8 +1,6 @@
-#nullable disable warnings
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Paratext.Data;
@@ -19,163 +17,71 @@ public class PreTranslationService(
     ITranslationEnginesClient translationEnginesClient
 ) : IPreTranslationService
 {
-    public static string GetTextId(int bookNum, int chapterNum) => $"{bookNum}_{chapterNum}";
+    private static string GetTextId(int bookNum) => Canon.BookNumberToId(bookNum);
 
-    public static string GetTextId(int bookNum) => Canon.BookNumberToId(bookNum);
-
-    public async Task<PreTranslation[]> GetPreTranslationsAsync(
+    /// <summary>
+    /// Get the verse confidences for the pre-translations.
+    /// </summary>
+    /// <param name="sfProjectId">The SF project identifier.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The verse confidences.</returns>
+    public async Task<IEnumerable<VerseConfidence>> GetVerseConfidencesAsync(
         string sfProjectId,
-        int bookNum,
-        int chapterNum,
         CancellationToken cancellationToken
     )
     {
-        List<PreTranslation> preTranslations = [];
-
         // Ensure we have the parameters to retrieve the pre-translation
-        (string? translationEngineId, string? corpusId, string? parallelCorpusId, bool useParatextVerseRef) =
-            await GetPreTranslationParametersAsync(sfProjectId);
+        (string translationEngineId, string? _, string? parallelCorpusId) = await GetPreTranslationParametersAsync(
+            sfProjectId
+        );
 
-        // Get the pre-translation data from Serval
-        string textId = useParatextVerseRef ? GetTextId(bookNum) : GetTextId(bookNum, chapterNum);
-        IList<Pretranslation> servalPreTranslations;
-        if (parallelCorpusId is not null)
-        {
-            servalPreTranslations = await translationEnginesClient.GetAllPretranslationsAsync(
+        // If there is no parallel corpus id, there are no confidence values
+        if (parallelCorpusId is null)
+            return [];
+
+        // Iterate over every pre-translation confidence for the parallel corpus.
+        // Use a dictionary to stop duplication of verse references
+        Dictionary<VerseRef, double> confidences = [];
+        foreach (
+            PretranslationConfidence pretranslationConfidence in await translationEnginesClient.GetAllPretranslationConfidencesAsync(
                 translationEngineId,
                 parallelCorpusId,
-                textId,
                 cancellationToken
-            );
-        }
-        else
+            )
+        )
         {
-            // Retrieve the pre-translations from a legacy corpus
-#pragma warning disable CS0612 // Type or member is obsolete
-            servalPreTranslations = await translationEnginesClient.GetAllCorpusPretranslationsAsync(
-                translationEngineId,
-                corpusId,
-                textId,
-                cancellationToken
-            );
-#pragma warning restore CS0612 // Type or member is obsolete
-        }
+            // Get the references - old builds will only have TargetRefs specified,
+            // newer builds will have TargetRefs and SourceRefs specified.
+            List<string> references = [.. pretranslationConfidence.SourceRefs, .. pretranslationConfidence.TargetRefs];
 
-        foreach (Pretranslation preTranslation in servalPreTranslations)
-        {
-            // A reference will be in one of the formats:
-            // FileFormat.Text: "40_1:verse_001_002"
-            // FileFormat.Paratext: "MAT 1:2" or "MAT 1:2/1:p"
-            string reference = preTranslation.TargetRefs.FirstOrDefault();
+            // A reference will be in the format: "MAT 1:2" or "MAT 1:2/1:p"
+            string? reference = references.FirstOrDefault();
             if (string.IsNullOrWhiteSpace(reference))
             {
                 continue;
             }
 
-            // Only return this chapter if we are using the Paratext verse ref format
-            if (useParatextVerseRef)
+            // If there is a forward slash, in the reference, the first half is the verse reference
+            if (reference.Contains('/', StringComparison.OrdinalIgnoreCase))
             {
-                // The file format is FileFormat.Paratext
-
-                // If there is a forward slash, in the reference, the first half is the verse reference
-                if (reference.Contains('/', StringComparison.OrdinalIgnoreCase))
-                {
-                    reference = reference.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-                }
-
-                // Ensure we have a valid verse reference and it is for this chapter
-                if (!VerseRef.TryParse(reference, out VerseRef verseRef) || verseRef.ChapterNum != chapterNum)
-                {
-                    continue;
-                }
-
-                // Conform the reference to the format the frontend expects
-                reference = $"verse_{verseRef.ChapterNum}_{verseRef.Verse}";
-            }
-            else
-            {
-                // The file format is FileFormat.Text
-
-                // Check for then remove the textId from the reference
-                string[] referenceParts;
-                if (reference.Contains(':'))
-                {
-                    referenceParts = reference.Split(':', StringSplitOptions.RemoveEmptyEntries);
-                    if (referenceParts.Length != 2)
-                    {
-                        continue;
-                    }
-
-                    // The first part must be the text id
-                    if (referenceParts.First() != textId)
-                    {
-                        continue;
-                    }
-
-                    // Remove the reference part
-                    reference = referenceParts.Last();
-                }
-
-                // Ensure this is for a verse - we do not support headings and metadata
-                referenceParts = reference.Split('_', StringSplitOptions.RemoveEmptyEntries);
-                if (reference.StartsWith("verse_"))
-                {
-                    // The reference is in the form verse_001_001 or verse_001_001_001
-                    if (
-                        referenceParts.Length < 3
-                        || !int.TryParse(referenceParts[1], out int refChapterNum)
-                        || refChapterNum != chapterNum
-                    )
-                    {
-                        continue;
-                    }
-
-                    // Get the reference in the form verse_1_1, if we did not send all segments
-                    // This will allow us to combine multiple paragraphs or poetry lines in the same verse
-                    string verse = referenceParts[2];
-                    VerseRef verseRef = new VerseRefData(bookNum, chapterNum, verse).ToVerseRef();
-                    reference = $"verse_{verseRef.ChapterNum}_{verseRef.Verse}";
-                }
-                else
-                {
-                    // The verse reference does not begin with "_verse"
-                    continue;
-                }
+                reference = reference.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
             }
 
-            // Build the translation string
-            StringBuilder sb = new StringBuilder();
-            string[] words = preTranslation.Translation.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < words.Length; i++)
+            // Ensure we have a valid verse reference and it is for this chapter
+            if (!VerseRef.TryParse(reference, out VerseRef verseRef))
             {
-                string word = words[i];
-
-                // Add a preceding space if this is not the first word or punctuation
-                if (i > 0 && (word.Length != 1 || !char.IsPunctuation(word.First())))
-                {
-                    sb.Append(' ');
-                }
-
-                sb.Append(word);
+                continue;
             }
 
-            // Remove the last space and get the translation
-            string translation = sb.ToString().TrimEnd();
-
-            // Add the pre-translation, or update if this is a segment of it
-            if (preTranslations.Any(p => p.Reference == reference))
+            // Add the confidence value. However, if the confidence value already exists, see if this pre-translation
+            // is for the verse content, and if so, set the confidence value.
+            if (!confidences.TryAdd(verseRef, pretranslationConfidence.Confidence) && !references.First().Contains('/'))
             {
-                preTranslations.First(p => p.Reference == reference).Translation += translation.TrimEnd() + " ";
-            }
-            else
-            {
-                preTranslations.Add(
-                    new PreTranslation { Reference = reference, Translation = translation.TrimEnd() + " " }
-                );
+                confidences[verseRef] = pretranslationConfidence.Confidence;
             }
         }
 
-        return [.. preTranslations];
+        return confidences.Select(c => new VerseConfidence(c.Key.BookNum, c.Key.ChapterNum, c.Key.Verse, c.Value));
     }
 
     /// <summary>
@@ -184,9 +90,9 @@ public class PreTranslationService(
     /// <param name="sfProjectId">The SF project identifier.</param>
     /// <param name="bookNum">The book number.</param>
     /// <param name="chapterNum">The chapter number. If 0, all chapters in the book are returned.</param>
-    /// <param name="config">The draft USFM configuration.</param>":
+    /// <param name="config">The draft USFM configuration.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns></returns>
+    /// <returns>The USFM.</returns>
     /// <exception cref="DataNotFoundException">
     /// The project secret or pre-translation configuration was not found.
     /// </exception>
@@ -199,7 +105,7 @@ public class PreTranslationService(
     )
     {
         // Ensure we have the parameters to retrieve the pre-translation
-        (string? translationEngineId, string? corpusId, string? parallelCorpusId, bool _) =
+        (string translationEngineId, string? corpusId, string? parallelCorpusId) =
             await GetPreTranslationParametersAsync(sfProjectId);
 
         // Generate the paragraph marker and quote normalization behaviors
@@ -218,7 +124,7 @@ public class PreTranslationService(
         };
 
         // Get the USFM
-        string usfm;
+        string usfm = string.Empty;
         if (parallelCorpusId is not null)
         {
             usfm = await translationEnginesClient.GetPretranslatedUsfmAsync(
@@ -234,7 +140,7 @@ public class PreTranslationService(
                 cancellationToken: cancellationToken
             );
         }
-        else
+        else if (corpusId is not null)
         {
             // Retrieve the USFM from a legacy corpus
 #pragma warning disable CS0612 // Type or member is obsolete
@@ -278,42 +184,37 @@ public class PreTranslationService(
     /// </summary>
     /// <param name="sfProjectId">The Scripture Forge project identifier.</param>
     /// <returns>
-    /// The translation engine identifier, the corpus identifier, and whether to use Paratext verse references.
+    /// The translation engine identifier, the corpus identifier, and the parallel corpus identifier.
     /// </returns>
     /// <remarks>This can be mocked in unit tests.</remarks>
     /// <exception cref="DataNotFoundException">The pre-translation engine is not configured, or the project secret cannot be found.</exception>
     protected internal virtual async Task<(
         string translationEngineId,
         string? corpusId,
-        string? parallelCorpusId,
-        bool useParatextVerseRef
+        string? parallelCorpusId
     )> GetPreTranslationParametersAsync(string sfProjectId)
     {
         // Load the target project secrets, so we can get the translation engine ID and corpus ID
-        if (!(await projectSecrets.TryGetAsync(sfProjectId)).TryResult(out SFProjectSecret projectSecret))
+        if (!(await projectSecrets.TryGetAsync(sfProjectId)).TryResult(out SFProjectSecret? projectSecret))
         {
             throw new DataNotFoundException("The project secret cannot be found.");
         }
 
-        string translationEngineId = projectSecret.ServalData?.PreTranslationEngineId;
+        string? translationEngineId = projectSecret?.ServalData?.PreTranslationEngineId;
         string? corpusId = null;
         string? parallelCorpusId = null;
-        bool useParatextVerseRef = false;
-        if (!string.IsNullOrWhiteSpace(projectSecret.ServalData?.ParallelCorpusIdForPreTranslate))
+        if (!string.IsNullOrWhiteSpace(projectSecret?.ServalData?.ParallelCorpusIdForPreTranslate))
         {
             parallelCorpusId = projectSecret.ServalData.ParallelCorpusIdForPreTranslate;
-            useParatextVerseRef = true;
         }
         else
         {
             // Legacy Serval Project
             corpusId = projectSecret
-                .ServalData?.Corpora?.FirstOrDefault(c => c.Value.PreTranslate && !c.Value.AlternateTrainingSource)
+                ?.ServalData?.Corpora?.FirstOrDefault(c =>
+                    c.Value is { PreTranslate: true, AlternateTrainingSource: false }
+                )
                 .Key;
-            if (!string.IsNullOrWhiteSpace(corpusId))
-            {
-                useParatextVerseRef = projectSecret.ServalData.Corpora[corpusId].UploadParatextZipFile;
-            }
         }
 
         if (
@@ -324,6 +225,6 @@ public class PreTranslationService(
             throw new DataNotFoundException("The pre-translation engine is not configured.");
         }
 
-        return (translationEngineId, corpusId, parallelCorpusId, useParatextVerseRef);
+        return (translationEngineId, corpusId, parallelCorpusId);
     }
 }

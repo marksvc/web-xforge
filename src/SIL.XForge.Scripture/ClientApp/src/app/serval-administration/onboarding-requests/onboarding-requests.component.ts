@@ -4,16 +4,21 @@ import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
+import { MatMenuModule } from '@angular/material/menu';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
 import { MatTableModule } from '@angular/material/table';
 import { TranslocoModule } from '@ngneat/transloco';
+import { saveAs } from 'file-saver';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OwnerComponent } from 'xforge-common/owner/owner.component';
 import { RouterLinkDirective } from 'xforge-common/router-link.directive';
 import { UserService } from 'xforge-common/user.service';
+import { InfoComponent } from '../../shared/info/info.component';
 import { NoticeComponent } from '../../shared/notice/notice.component';
 import { projectLabel } from '../../shared/utils';
 import {
@@ -22,7 +27,9 @@ import {
   OnboardingRequestResolutionKey,
   OnboardingRequestService
 } from '../../translate/draft-generation/onboarding-request.service';
+import { OnboardingRequestAssigneeSelectComponent } from '../onboarding-request-assignee-select/onboarding-request-assignee-select.component';
 import { ServalAdministrationService } from '../serval-administration.service';
+import { OnboardingRequestsExportService } from './onboarding-requests-export.service';
 
 type RequestFilterFunction = (request: OnboardingRequest, currentUserId: string | undefined) => boolean;
 
@@ -75,6 +82,7 @@ type FilterName = keyof typeof filterOptions;
   templateUrl: './onboarding-requests.component.html',
   styleUrls: ['./onboarding-requests.component.scss'],
   imports: [
+    OnboardingRequestAssigneeSelectComponent,
     CommonModule,
     FormsModule,
     TranslocoModule,
@@ -87,71 +95,58 @@ type FilterName = keyof typeof filterOptions;
     MatProgressSpinnerModule,
     MatButtonToggleModule,
     RouterLinkDirective,
-    MatInputModule
+    MatIconModule,
+    MatInputModule,
+    MatMenuModule,
+    InfoComponent
   ]
 })
 export class OnboardingRequestsComponent extends DataLoadingComponent implements OnInit {
   requests: OnboardingRequest[] = [];
   filteredRequests: OnboardingRequest[] = [];
-  displayedColumns: string[] = ['status', 'project', 'languageCode', 'user', 'assignee', 'resolution'];
+  displayedColumns: string[] = ['status', 'project', 'languageCode', 'user', 'email', 'assignee', 'resolution'];
   currentUserId?: string;
   assignedUserIds: Set<string> = new Set();
   userDisplayNames: Map<string, string> = new Map();
   projectNames: Map<string, string> = new Map();
   filterOptions = filterOptions;
 
-  // Resolution options
-  readonly resolutionOptions = ONBOARDING_REQUEST_RESOLUTION_OPTIONS;
+  resolutionOptions = ONBOARDING_REQUEST_RESOLUTION_OPTIONS;
+  existingAssigneeIds: string[] = [];
 
   value: number | null = null;
 
   constructor(
-    private readonly userService: UserService,
-    protected readonly noticeService: NoticeService,
+    readonly userService: UserService,
+    noticeService: NoticeService,
     private readonly servalAdministrationService: ServalAdministrationService,
-    private readonly onboardingRequestService: OnboardingRequestService
+    readonly onboardingRequestService: OnboardingRequestService,
+    private readonly exportService: OnboardingRequestsExportService
   ) {
     super(noticeService, 'OnboardingRequestsComponent');
   }
 
   ngOnInit(): void {
-    this.currentUserId = this.userService.currentUserId;
     void this.loadRequests();
   }
 
   private async loadRequests(): Promise<void> {
     this.loadingStarted();
     try {
+      void this.loadExistingAssigneeIds();
       const requests = await this.onboardingRequestService.getAllRequests();
       if (requests != null) {
         this.requests = requests;
-        this.initializeRequestData();
+        this.filterRequests();
+        void this.loadProjectNames();
       }
-      this.loadingFinished();
-    } catch (error) {
-      console.error('Error loading onboarding requests:', error);
-      this.noticeService.showError('Failed to load onboarding requests');
+    } finally {
       this.loadingFinished();
     }
   }
 
-  /**
-   * Initializes derived data from the requests array.
-   * Called after loading all requests or after updating individual requests.
-   */
-  private initializeRequestData(): void {
-    // Collect all assigned user IDs for the dropdown options (excluding empty string)
-    this.assignedUserIds = new Set(
-      this.requests.map(r => r.assigneeId).filter((id): id is string => id != null && id !== '')
-    );
-
-    // Pre-cache display names for all assigned users
-    this.assignedUserIds.forEach(userId => void this.cacheUserDisplayName(userId));
-
-    this.filterRequests();
-
-    // Load project names for all requests
-    void this.loadProjectNames();
+  private async loadExistingAssigneeIds(): Promise<void> {
+    this.existingAssigneeIds = await this.onboardingRequestService.getCurrentlyAssignedUserIds();
   }
 
   /** Loads project names for all requests and caches them in the projectNames map. */
@@ -161,13 +156,42 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
 
     // Fetch project data for each unique project ID
     for (const projectId of projectIds) {
-      const projectDoc = await this.servalAdministrationService.get(projectId);
-      if (projectDoc?.data != null) {
-        this.projectNames.set(projectId, projectLabel(projectDoc.data));
-      } else {
-        this.projectNames.set(projectId, projectId);
+      const docSubscription = new DocSubscription('OnboardingRequests.loadProjectNames');
+      try {
+        const projectDoc = await this.servalAdministrationService.subscribe(projectId, docSubscription);
+        if (projectDoc?.data != null) {
+          this.projectNames.set(projectId, projectLabel(projectDoc.data));
+        } else {
+          this.projectNames.set(projectId, projectId);
+        }
+      } finally {
+        docSubscription.unsubscribe();
       }
     }
+  }
+
+  /** Exports the currently filtered requests as a CSV file. */
+  exportCsv(): Promise<void> {
+    return this.export('csv');
+  }
+
+  /** Exports the currently filtered requests as a TSV file. */
+  exportTsv(): Promise<void> {
+    return this.export('tsv');
+  }
+
+  private async export(extension: 'csv' | 'tsv'): Promise<void> {
+    const requests = this.filteredRequests;
+    if (requests.length === 0) {
+      this.noticeService.show('No data to export.');
+      return;
+    }
+
+    const content =
+      extension === 'csv' ? await this.exportService.createCsv(requests) : await this.exportService.createTsv(requests);
+    const mimeType = extension === 'csv' ? 'text/csv;charset=utf-8;' : 'text/tab-separated-values;charset=utf-8;';
+    const blob = new Blob([content], { type: mimeType });
+    saveAs(blob, this.exportService.exportFilename(extension));
   }
 
   /** Gets the project name for display, or falls back to project ID if not loaded yet. */
@@ -205,10 +229,15 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
   private async cacheUserDisplayName(userId: string): Promise<void> {
     if (!this.userDisplayNames.has(userId)) {
       try {
-        const userDoc = await this.userService.getProfile(userId);
-        if (userDoc?.data != null) {
-          const displayName = this.currentUserId === userId ? 'Me' : userDoc.data.displayName || 'Unknown User';
-          this.userDisplayNames.set(userId, displayName);
+        const docSubscription = new DocSubscription('OnboardingRequests.cacheUserDisplayName');
+        try {
+          const userDoc = await this.userService.getProfile(userId, docSubscription);
+          if (userDoc?.data != null) {
+            const displayName = this.currentUserId === userId ? 'Me' : userDoc.data.displayName || 'Unknown User';
+            this.userDisplayNames.set(userId, displayName);
+          }
+        } finally {
+          docSubscription.unsubscribe();
         }
       } catch (error) {
         console.error('Error loading user display name:', error);
@@ -233,7 +262,6 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
   compareResolutions(r1: string | null, r2: string | null): boolean {
     return r1 === r2 || (r1 == null && r2 == null);
   }
-
   private _activeFilter: FilterName = 'newAndMyActiveRequests';
   get activeFilter(): string {
     return this._activeFilter;
@@ -251,7 +279,7 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
     const filterOption = this.filterOptions[this._activeFilter];
     const filterFunction = filterOption?.filter;
     if (filterFunction) {
-      this.filteredRequests = this.requests.filter(request => filterFunction(request, this.currentUserId));
+      this.filteredRequests = this.requests.filter(request => filterFunction(request, this.userService.currentUserId));
     }
   }
 
@@ -270,14 +298,13 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
         // Create a new array to trigger Angular change detection
         this.requests = [...this.requests.slice(0, index), updatedRequest, ...this.requests.slice(index + 1)];
       }
-
-      // Re-initialize derived data (assigned users, cached names, etc.)
-      this.initializeRequestData();
     } catch (error) {
       console.error('Error updating assignee:', error);
       this.noticeService.showError('Failed to update assignee');
       // Reload to restore correct state
       await this.loadRequests();
+    } finally {
+      this.filterRequests();
     }
   }
 
@@ -299,14 +326,13 @@ export class OnboardingRequestsComponent extends DataLoadingComponent implements
         // Create a new array to trigger Angular change detection
         this.requests = [...this.requests.slice(0, index), updatedRequest, ...this.requests.slice(index + 1)];
       }
-
-      // Re-initialize derived data
-      this.initializeRequestData();
     } catch (error) {
       console.error('Error updating resolution:', error);
       this.noticeService.showError('Failed to update resolution');
       // Reload to restore correct state
       await this.loadRequests();
+    } finally {
+      this.filterRequests();
     }
   }
 }

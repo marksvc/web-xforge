@@ -1,10 +1,13 @@
-import { AsyncPipe } from '@angular/common';
+import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Component, DestroyRef, OnInit } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatCard, MatCardContent, MatCardHeader, MatCardTitle, MatCardTitleGroup } from '@angular/material/card';
 import { provideNativeDateAdapter } from '@angular/material/core';
+import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
+import { MatInputModule } from '@angular/material/input';
 import { MatMenu, MatMenuItem, MatMenuTrigger } from '@angular/material/menu';
 import { MatSlideToggle } from '@angular/material/slide-toggle';
 import {
@@ -20,10 +23,14 @@ import {
   MatTable
 } from '@angular/material/table';
 import { MatTooltip } from '@angular/material/tooltip';
+import { ActivatedRoute, Router } from '@angular/router';
+import { TranslocoModule } from '@ngneat/transloco';
+import { Canon } from '@sillsdev/scripture';
 import {
   BehaviorSubject,
   catchError,
   combineLatest,
+  distinctUntilChanged,
   filter,
   firstValueFrom,
   from,
@@ -38,20 +45,29 @@ import { CopyComponent } from 'xforge-common/copy/copy.component';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
 import { DialogService } from 'xforge-common/dialog.service';
 import { I18nService } from 'xforge-common/i18n.service';
-import { UserProfileDoc } from 'xforge-common/models/user-profile-doc';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
+import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { OwnerComponent } from 'xforge-common/owner/owner.component';
 import { UserService } from 'xforge-common/user.service';
-import { isPopulatedString, notNull } from '../../type-utils';
+import { isPopulatedString, isString, notNull } from '../../type-utils';
 import { InfoComponent } from '../shared/info/info.component';
 import { NoticeComponent } from '../shared/notice/notice.component';
+import { BookConfidence, ChapterConfidence } from '../translate/draft-generation/build-confidences/build-confidences';
+import { DisplayConfidenceComponent } from '../translate/draft-generation/build-confidences/display-confidence.component';
 import { DraftGenerationService } from '../translate/draft-generation/draft-generation.service';
+import { BuildConfidencesExportService } from './build-confidences-export.service';
 import { DateRangePickerComponent, NormalizedDateRange } from './date-range-picker.component';
 import { DraftJobsExportService, SpreadsheetRow } from './draft-jobs-export.service';
 import { JobDetailsDialogComponent } from './job-details-dialog.component';
+import { ServalBuildProblemsDialog, ServalBuildProblemsDialogSection } from './serval-build-problems-dialog.component';
 import {
+  BookAndChapters,
   buildProjectDisplayName,
+  BuildReportProblem,
+  BuildReportProblemSeverity,
+  BuildReportProblemSource,
   DraftGenerationBuildStatus,
   Phase,
   ProjectBooks,
@@ -59,6 +75,7 @@ import {
   toProjectBooks
 } from './serval-build-report';
 import { buildSummary } from './serval-builds-statistics';
+import { TransformWithPipe } from './transform.pipe';
 
 /** Represents a row of Serval build data in the builds table. */
 export interface ServalBuildRow {
@@ -72,6 +89,13 @@ export interface ServalBuildRow {
   projectDeleted: boolean;
 }
 
+/** Pertinent information about the requester of a Serval build. */
+export interface RequesterInfo {
+  name?: string;
+  displayName?: string;
+  email?: string;
+}
+
 /** Aggregated statistics for the currently visible Serval build rows. */
 export interface ServalBuildSummary {
   totalBuilds: number;
@@ -83,6 +107,10 @@ export interface ServalBuildSummary {
   faultedBuilds: number;
   averageTrainingBooksPerBuild?: number;
   averageTranslationBooksPerBuild?: number;
+  totalUniqueTrainingBooks: number;
+  totalTrainingBooks: number;
+  totalUniqueTranslationBooks: number;
+  totalTranslationBooks: number;
   completedBuilds: number;
   inProgressBuilds: number;
   buildsWithProblems: number;
@@ -110,6 +138,15 @@ interface SummaryDisplayItem {
   prominence: 'top' | 'hidden';
 }
 
+/** View model for one project and its books, shown in Input card lists. */
+export interface BuildInputItem {
+  sfProjectId: string;
+  projectLink: string;
+  projectName?: string;
+  shortName?: string;
+  booksDisplay: string;
+}
+
 /**
  * Displays Serval builds in the Serval Administration area.
  */
@@ -120,6 +157,8 @@ interface SummaryDisplayItem {
   providers: [provideNativeDateAdapter()],
   imports: [
     AsyncPipe,
+    NgTemplateOutlet,
+    TransformWithPipe,
     MatButton,
     MatIconButton,
     MatIcon,
@@ -147,13 +186,22 @@ interface SummaryDisplayItem {
     MatCardContent,
     MatCardTitleGroup,
     CopyComponent,
-    MatSlideToggle
+    MatSlideToggle,
+    TranslocoModule,
+    DisplayConfidenceComponent,
+    MatFormFieldModule,
+    MatInputModule,
+    ReactiveFormsModule
   ]
 })
 export class ServalBuildsComponent extends DataLoadingComponent implements OnInit {
+  /** Max problems to preview in problems card. */
+  public readonly problemPreviewLimit: number = 8;
+
   /** Help template access static methods. */
   protected ServalBuildsComponent = ServalBuildsComponent;
-  protected columnsToDisplay: string[] = ['status', 'project', 'source', 'language', 'requested', 'expand'];
+  protected DraftGenerationBuildStatus = DraftGenerationBuildStatus;
+  protected columnsToDisplay: string[] = ['status', 'project', 'training', 'source', 'language', 'requested', 'expand'];
   /** Tracks which rows are currently expanded (by Serval build ID). */
   private expandedRows: Set<string> = new Set();
   /** Data rows, excluding those that might be filtered out by the includeDeleted toggle. */
@@ -168,20 +216,33 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
   protected summaryIsExpanded: boolean = false;
   /** Data rows, including those that are filtered out by the includeDeleted toggle. */
   private allRows: ServalBuildRow[] = [];
+  protected readonly searchControl: FormControl<string> = new FormControl('', { nonNullable: true });
+  /** The URL parameter. */
+  private currentSearchQueryParam: string | null = null;
   private readonly dateRange$ = new BehaviorSubject<NormalizedDateRange | undefined>(undefined);
-  private readonly requesterDisplayNameCache: Map<string, Observable<string>> = new Map();
+  private readonly requesterIdentityCache: Map<string, Observable<RequesterInfo>> = new Map();
+  /** Sequence ID of searching records. Later initiated searches have higher IDs. */
+  private searchId: number = 0;
 
   constructor(
     noticeService: NoticeService,
+    private readonly buildConfidencesExportService: BuildConfidencesExportService,
     private readonly draftGenerationService: DraftGenerationService,
     private readonly dialogService: DialogService,
     private readonly onlineStatusService: OnlineStatusService,
     private readonly i18n: I18nService,
     private readonly exportService: DraftJobsExportService,
     private readonly userService: UserService,
-    private readonly destroyRef: DestroyRef
+    private readonly destroyRef: DestroyRef,
+    private readonly route: ActivatedRoute,
+    private readonly router: Router
   ) {
     super(noticeService, 'ServalBuildsComponent');
+
+    this.searchControl.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((searchTerm: string) => {
+      this.updateUrlSearchQueryParam(searchTerm);
+      this.applyFiltersAndStats();
+    });
   }
 
   protected get isOnline(): boolean {
@@ -189,6 +250,22 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
   }
 
   ngOnInit(): void {
+    this.route.queryParams
+      .pipe(
+        map(params => params['q']),
+        map((queryParam: unknown) => (isString(queryParam) ? queryParam : null)),
+        distinctUntilChanged(),
+        takeUntilDestroyed(this.destroyRef)
+      )
+      .subscribe((searchText: string | null) => {
+        this.currentSearchQueryParam = searchText;
+        const searchTextValue: string = searchText ?? '';
+        if (this.searchControl.value !== searchTextValue) {
+          this.searchControl.setValue(searchTextValue, { emitEvent: false });
+        }
+        this.applyFiltersAndStats();
+      });
+
     combineLatest([this.onlineStatusService.onlineStatus$, this.dateRange$.pipe(filter(notNull))])
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(([isOnline, range]) => {
@@ -199,6 +276,23 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
 
   protected onDateRangeChange(range: NormalizedDateRange): void {
     this.dateRange$.next(range);
+  }
+
+  protected clearSearch(): void {
+    this.searchControl.setValue('');
+  }
+
+  /** Updating the URL with the search query allows searches to be bookmarked or shared by URL. */
+  private updateUrlSearchQueryParam(query: string): void {
+    const queryParam: string | null = isPopulatedString(query) ? query : null;
+    if (this.currentSearchQueryParam === queryParam) return;
+    this.currentSearchQueryParam = queryParam;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { q: queryParam },
+      queryParamsHandling: 'merge',
+      replaceUrl: true
+    });
   }
 
   /** Toggle whether a row is expanded. */
@@ -219,22 +313,45 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
     return this.expandedRows.has(id);
   }
 
-  protected exportCsv(): void {
-    const dateRange: NormalizedDateRange | undefined = this.dateRange$.value;
-    if (dateRange == null) throw new Error('Date range is not set');
-    const spreadsheetRows: SpreadsheetRow[] = ServalBuildsComponent.createSpreadsheetRows(this.rows);
-    const meanDurationMs: number = this.summaryStats?.meanDurationMs ?? 0;
-    const maxDurationMs: number = this.summaryStats?.maxDurationMs ?? 0;
-    this.exportService.exportCsv(spreadsheetRows, dateRange, meanDurationMs, maxDurationMs, 'serval_builds');
+  protected exportCsv(rows: (BookConfidence | ChapterConfidence)[] | undefined = undefined): void {
+    if (rows == null) {
+      const { spreadsheetRows, dateRange, meanDurationMs, maxDurationMs } = this.createSpreadsheetData();
+      this.exportService.exportCsv(spreadsheetRows, dateRange, meanDurationMs, maxDurationMs, 'serval_builds');
+    } else {
+      this.buildConfidencesExportService.exportCsv(rows, this.dateRange$.value);
+    }
   }
 
-  protected exportRsv(): void {
+  protected exportRsv(rows: (BookConfidence | ChapterConfidence)[] | undefined = undefined): void {
+    if (rows == null) {
+      const { spreadsheetRows, dateRange, meanDurationMs, maxDurationMs } = this.createSpreadsheetData();
+      this.exportService.exportRsv(spreadsheetRows, dateRange, meanDurationMs, maxDurationMs, 'serval_builds');
+    } else {
+      this.buildConfidencesExportService.exportRsv(rows, this.dateRange$.value);
+    }
+  }
+
+  protected exportTsv(rows: (BookConfidence | ChapterConfidence)[] | undefined = undefined): void {
+    if (rows == null) {
+      const { spreadsheetRows, dateRange, meanDurationMs, maxDurationMs } = this.createSpreadsheetData();
+      this.exportService.exportTsv(spreadsheetRows, dateRange, meanDurationMs, maxDurationMs, 'serval_builds');
+    } else {
+      this.buildConfidencesExportService.exportTsv(rows, this.dateRange$.value);
+    }
+  }
+
+  private createSpreadsheetData(): {
+    spreadsheetRows: SpreadsheetRow[];
+    dateRange: NormalizedDateRange;
+    meanDurationMs: number;
+    maxDurationMs: number;
+  } {
     const dateRange: NormalizedDateRange | undefined = this.dateRange$.value;
     if (dateRange == null) throw new Error('Date range is not set');
     const spreadsheetRows: SpreadsheetRow[] = ServalBuildsComponent.createSpreadsheetRows(this.rows);
     const meanDurationMs: number = this.summaryStats?.meanDurationMs ?? 0;
     const maxDurationMs: number = this.summaryStats?.maxDurationMs ?? 0;
-    this.exportService.exportRsv(spreadsheetRows, dateRange, meanDurationMs, maxDurationMs, 'serval_builds');
+    return { spreadsheetRows, dateRange, meanDurationMs, maxDurationMs };
   }
 
   protected clearMLUrl(servalBuildId: string): string {
@@ -313,6 +430,10 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
     return status;
   }
 
+  protected getBookId(bookConfidence: BookConfidence): string {
+    return Canon.bookNumberToId(bookConfidence.bookNum);
+  }
+
   /** Returns the requested phase of the build.  */
   protected getPhase(report: ServalBuildReportDto, stage: 'Train' | 'Inference'): Phase | undefined {
     return report.timeline.phases?.find((phase: Phase) => phase.stage === stage);
@@ -379,29 +500,53 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
     return `${durationMinutes} m`;
   }
 
-  protected requesterDisplayName(requesterSFUserId: string | undefined): Observable<string> {
-    if (requesterSFUserId == null) return of('Unknown');
+  protected requesterName(requesterSFUserId: string | undefined): Observable<string | undefined> {
+    return this.requesterIdentity(requesterSFUserId).pipe(map(identity => identity.name));
+  }
+
+  protected requesterDisplayName(requesterSFUserId: string | undefined): Observable<string | undefined> {
+    return this.requesterIdentity(requesterSFUserId).pipe(map(identity => identity.displayName));
+  }
+
+  protected requesterEmailAddress(requesterSFUserId: string | undefined): Observable<string | undefined> {
+    return this.requesterIdentity(requesterSFUserId).pipe(map(identity => identity.email));
+  }
+
+  private requesterIdentity(requesterSFUserId: string | undefined): Observable<RequesterInfo> {
+    if (requesterSFUserId == null) {
+      return of({});
+    }
 
     const requesterKey: string = requesterSFUserId;
-    const cached$: Observable<string> | undefined = this.requesterDisplayNameCache.get(requesterKey);
+    const cached$: Observable<RequesterInfo> | undefined = this.requesterIdentityCache.get(requesterKey);
     if (cached$ != null) return cached$;
 
     // Cache the lookups so multiple rows don't need to request the same thing.
-    const displayName$: Observable<string> = from(this.userService.getProfile(requesterSFUserId)).pipe(
-      switchMap((userProfileDoc: UserProfileDoc) =>
-        userProfileDoc.changes$.pipe(
+    const identity$: Observable<RequesterInfo> = from(
+      this.userService.get(requesterSFUserId, new DocSubscription('ServalBuildsComponent', this.destroyRef))
+    ).pipe(
+      // This switchMap to changes$ lets us cache Observables with information that stays up-to-date.
+      switchMap((userDoc: UserDoc) =>
+        userDoc.changes$.pipe(
           startWith(undefined),
           map(() => {
-            const displayName: string | undefined = userProfileDoc.data?.displayName?.trim();
-            return isPopulatedString(displayName) ? displayName : 'Unknown';
+            const name: string | undefined = userDoc.data?.name;
+            const displayName: string | undefined = userDoc.data?.displayName;
+            const email: string | undefined = userDoc.data?.email;
+            return {
+              name: name,
+              displayName: displayName,
+              email: email
+            };
           })
         )
       ),
       shareReplay(1),
-      catchError(() => of('Unknown'))
+      catchError(() => of({}))
     );
-    this.requesterDisplayNameCache.set(requesterKey, displayName$);
-    return displayName$;
+
+    this.requesterIdentityCache.set(requesterKey, identity$);
+    return identity$;
   }
 
   private async loadBuilds(range: NormalizedDateRange, isOnline: boolean): Promise<void> {
@@ -447,7 +592,7 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
         report.project?.name,
         sfProjectId
       );
-      const projectLink: string | undefined = this.servalAdminProjectLinkFor(sfProjectId);
+      const projectLink: string | undefined = ServalBuildsComponent.servalAdminProjectLinkFor(sfProjectId);
       const trainingBooks: ProjectBooks[] = toProjectBooks(report.config.trainingScriptureRanges);
       const translationBooks: ProjectBooks[] = toProjectBooks(report.config.translationScriptureRanges);
 
@@ -477,15 +622,85 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
   }
 
   private applyFiltersAndStats(): void {
-    this.rows = this.filteredRows();
+    const searchId: number = ++this.searchId;
+    void this.applyFilteredRowsAndStats(searchId);
+  }
+
+  private async applyFilteredRowsAndStats(searchId: number): Promise<void> {
+    const rows: ServalBuildRow[] = await this.filteredRows();
+    if (searchId !== this.searchId) {
+      // Discard preempted search.
+      return;
+    }
+
+    this.rows = rows;
     this.updateSummaryStats();
   }
 
-  private filteredRows(): ServalBuildRow[] {
-    if (this.includeDeleted === true) {
-      return [...this.allRows];
+  private async filteredRows(): Promise<ServalBuildRow[]> {
+    const rows: ServalBuildRow[] =
+      this.includeDeleted === true
+        ? [...this.allRows]
+        : this.allRows.filter((row: ServalBuildRow) => !row.projectDeleted);
+
+    const normalizedSearchTerm: string = this.normalizeSearchTerm(this.searchControl.value);
+    if (!isPopulatedString(normalizedSearchTerm)) {
+      return rows;
     }
-    return this.allRows.filter((row: ServalBuildRow) => !row.projectDeleted);
+
+    const matchedRows: ServalBuildRow[] = (
+      await Promise.all(
+        rows.map(async (row: ServalBuildRow) => {
+          if (await this.matchesSearch(row, normalizedSearchTerm)) return row;
+          return undefined;
+        })
+      )
+    ).filter(notNull);
+    return matchedRows;
+  }
+
+  /** Does a row match a search? */
+  private async matchesSearch(row: ServalBuildRow, normalizedSearchTerm: string): Promise<boolean> {
+    const data: string[] = await this.searchableData(row);
+    return data.some((data: string) => data.includes(normalizedSearchTerm));
+  }
+
+  /** Returns the tokens of a row that can be searched. */
+  private async searchableData(row: ServalBuildRow): Promise<string[]> {
+    const requesterId: string | undefined = row.report.requesterSFUserId;
+    const requesterIdentity: RequesterInfo = await firstValueFrom(this.requesterIdentity(requesterId));
+    const result: string[] = [
+      row.report.build?.additionalInfo?.buildId,
+      row.report.draftGenerationRequestId,
+      row.report.project?.sfProjectId,
+      row.report.project?.shortName,
+      row.report.project?.name,
+      row.report.project?.ptProjectId,
+      requesterId,
+      requesterIdentity?.name,
+      requesterIdentity?.displayName,
+      requesterIdentity?.email,
+      ...this.referenceProjectSearchTerms(row.trainingBooks),
+      ...this.referenceProjectSearchTerms(row.translationBooks)
+    ]
+      .filter(isPopulatedString)
+      .map((data: string) => this.normalizeSearchTerm(data));
+    return result;
+  }
+
+  /** Returns the tokens of a translation source or training project that can be searched. */
+  private referenceProjectSearchTerms(references: ProjectBooks[]): string[] {
+    return references.flatMap((reference: ProjectBooks) => {
+      const bookIds: string[] = reference.booksAndChapters.map(
+        (bookAndChapters: BookAndChapters) => bookAndChapters.bookId
+      );
+      const terms: Array<string | undefined> = [reference.shortName, reference.projectName, ...bookIds];
+      return terms.filter(isPopulatedString);
+    });
+  }
+
+  private normalizeSearchTerm(value: string): string {
+    return value.trim().toLowerCase();
   }
 
   private updateSummaryStats(): void {
@@ -605,6 +820,24 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
     };
     items.push(averageTrainingBooksItem);
 
+    const totalUniqueTrainingBooksItem: SummaryDisplayItem = {
+      label: 'Total unique training books',
+      explanation:
+        'A book is only counted once even if used in multiple projects. For example, if two projects use GEN, and one project uses EXO, that is 2 unique books: GEN and EXO.',
+      value: this.formatCount(summary.totalUniqueTrainingBooks),
+      prominence: 'hidden'
+    };
+    items.push(totalUniqueTrainingBooksItem);
+
+    const totalTrainingBooksItem: SummaryDisplayItem = {
+      label: 'Total training books',
+      explanation:
+        'The same book used in multiple projects is counted multiple times. For example, if two projects use GEN, and one project uses EXO, that is 3 total books: GEN, GEN, and EXO.',
+      value: this.formatCount(summary.totalTrainingBooks),
+      prominence: 'hidden'
+    };
+    items.push(totalTrainingBooksItem);
+
     const averageTranslationBooksItem: SummaryDisplayItem = {
       label: 'Average translation books per build',
       explanation: 'Excludes builds known only from SF events.',
@@ -612,6 +845,24 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
       prominence: 'hidden'
     };
     items.push(averageTranslationBooksItem);
+
+    const totalUniqueTranslationBooksItem: SummaryDisplayItem = {
+      label: 'Total unique translation books',
+      explanation:
+        'A book is only counted once even if used in multiple projects. For example, if two projects use GEN, and one project uses EXO, that is 2 unique books: GEN and EXO.',
+      value: this.formatCount(summary.totalUniqueTranslationBooks),
+      prominence: 'hidden'
+    };
+    items.push(totalUniqueTranslationBooksItem);
+
+    const totalTranslationBooksItem: SummaryDisplayItem = {
+      label: 'Total translation books',
+      explanation:
+        'The same book used in multiple projects is counted multiple times. For example, if two projects use GEN, and one project uses EXO, that is 3 total books: GEN, GEN, and EXO.',
+      value: this.formatCount(summary.totalTranslationBooks),
+      prominence: 'hidden'
+    };
+    items.push(totalTranslationBooksItem);
 
     const buildsServalDidNotKnowAboutItem: SummaryDisplayItem = {
       label: 'Builds Serval did not know about',
@@ -746,14 +997,75 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
     return projectBooks
       .map((pb: ProjectBooks) => {
         const prefix: string = pb.shortName != null ? `${pb.sfProjectId} ${pb.shortName}` : pb.sfProjectId;
-        return `${prefix}: ${pb.books.join('; ')}`;
+        const bookEntries: string = ServalBuildsComponent.formatBookEntries(pb.booksAndChapters);
+        return `${prefix}: ${bookEntries}`;
       })
       .join('. ');
   }
 
-  protected servalAdminProjectLinkFor(sfProjectId: string | undefined): string | undefined {
-    if (sfProjectId == null) return undefined;
-    return `/serval-administration/${sfProjectId}`;
+  static determineBuildInputs(projectBooks: ProjectBooks[] | null | undefined): BuildInputItem[] {
+    if (projectBooks == null) {
+      return [];
+    }
+
+    const result: BuildInputItem[] = projectBooks.map((projectBooksEntry: ProjectBooks) => {
+      const projectName: string | undefined = isPopulatedString(projectBooksEntry.projectName)
+        ? projectBooksEntry.projectName
+        : undefined;
+      const shortName: string | undefined = isPopulatedString(projectBooksEntry.shortName)
+        ? projectBooksEntry.shortName
+        : undefined;
+
+      return {
+        sfProjectId: projectBooksEntry.sfProjectId,
+        projectLink: ServalBuildsComponent.servalAdminProjectLinkFor(projectBooksEntry.sfProjectId),
+        projectName: projectName,
+        shortName: shortName,
+        booksDisplay: ServalBuildsComponent.formatBookEntries(projectBooksEntry.booksAndChapters)
+      };
+    });
+    return result;
+  }
+
+  /** Formats a BookAndChapters array into a display string, e.g. "GEN 10-11, 16-19; EXO". */
+  static formatBookEntries(booksAndChapters: BookAndChapters[]): string {
+    return booksAndChapters
+      .map(entry => {
+        if (entry.chapters == null || entry.chapters.length === 0) {
+          return entry.bookId;
+        }
+        return `${entry.bookId} ${ServalBuildsComponent.compactRangeNotation(entry.chapters)}`;
+      })
+      .join('; ');
+  }
+
+  /** Formats a sorted array of numbers into compact range notation, e.g. [1,2,3,5,7,8,9] → "1-3, 5, 7-9". */
+  static compactRangeNotation(nums: number[]): string {
+    if (nums.length === 0) return '';
+    const sortedUnique: number[] = [...new Set(nums)].sort((a, b) => a - b);
+    const ranges: string[] = [];
+    let rangeStart: number = sortedUnique[0];
+    let rangeEnd: number = sortedUnique[0];
+    for (let i = 1; i < sortedUnique.length; i++) {
+      if (sortedUnique[i] === rangeEnd + 1) {
+        rangeEnd = sortedUnique[i];
+      } else {
+        ranges.push(rangeStart === rangeEnd ? `${rangeStart}` : `${rangeStart}-${rangeEnd}`);
+        rangeStart = sortedUnique[i];
+        rangeEnd = sortedUnique[i];
+      }
+    }
+    ranges.push(rangeStart === rangeEnd ? `${rangeStart}` : `${rangeStart}-${rangeEnd}`);
+    return ranges.join(', ');
+  }
+
+  /** (The return type is string if the input is a type string (at compile time), or undefined
+   * if the input is of type undefined (at compile time).) */
+  static servalAdminProjectLinkFor<T extends string | undefined>(
+    sfProjectId: T
+  ): T extends string ? string : undefined {
+    if (sfProjectId == null) return undefined as T extends string ? string : undefined;
+    return `/serval-administration/${sfProjectId}` as T extends string ? string : undefined;
   }
 
   /** Formats a language code with its display name, e.g. "es (Spanish)". Falls back to just the code. */
@@ -764,5 +1076,50 @@ export class ServalBuildsComponent extends DataLoadingComponent implements OnIni
       return `${langCode} (${languageName})`;
     }
     return langCode;
+  }
+
+  problems(
+    row: ServalBuildRow,
+    source: BuildReportProblemSource,
+    severity: BuildReportProblemSeverity
+  ): BuildReportProblem[] {
+    return row.report.problems.filter((p: BuildReportProblem) => p.source === source && p.severity === severity);
+  }
+
+  hasAnyProblems(row: ServalBuildRow): boolean {
+    return row.report.problems.length > 0;
+  }
+
+  problemSections(row: ServalBuildRow): ServalBuildProblemsDialogSection[] {
+    const sections: ServalBuildProblemsDialogSection[] = [
+      { heading: 'SF errors', problems: this.problems(row, 'local', 'error') },
+      { heading: 'SF warnings', problems: this.problems(row, 'local', 'warning') },
+      { heading: 'Serval errors', problems: this.problems(row, 'serval', 'error') },
+      { heading: 'Serval warnings', problems: this.problems(row, 'serval', 'warning') }
+    ];
+    return sections;
+  }
+
+  renderProblemMessagesForCard(problems: BuildReportProblem[]): string[] {
+    const messages: string[] = problems.map((problem: BuildReportProblem) => problem.message);
+    // Limit the number of problems to show in the card.
+    if (messages.length <= this.problemPreviewLimit) {
+      return messages;
+    }
+
+    return [...messages.slice(0, this.problemPreviewLimit), '…'];
+  }
+
+  showAllProblems(row: ServalBuildRow): void {
+    const servalBuildId: string = row.report.build?.additionalInfo?.buildId ?? 'unknown';
+    const sections: ServalBuildProblemsDialogSection[] = this.problemSections(row);
+
+    this.dialogService.openMatDialog(ServalBuildProblemsDialog, {
+      data: { servalBuildId: servalBuildId, sections: sections }
+    });
+  }
+
+  problemsBadgeTooltip(row: ServalBuildRow): string {
+    return row.report.problems.map((p: BuildReportProblem) => p.message).join('. ');
   }
 }

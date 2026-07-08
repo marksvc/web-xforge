@@ -7,20 +7,6 @@
         {{ t("generate_forward_translation_drafts_header") }}
       </h1>
     }
-
-    @if (showNtDraftingNotice) {
-      <app-notice type="primary" mode="fill-dark">
-        @for (entry of ntDraftingNotice | async; track $index) {
-          @if (entry.id == null) {
-            {{ entry.text }}
-          }
-          @if (entry.id === 1) {
-            <a [href]="urlService.newTestamentDrafting" target="_blank">{{ entry.text }}</a>
-          }
-        }
-      </app-notice>
-    }
-
     <section>
       @if (isDraftJobFetched && !isDraftInProgress(draftJob) && !hasAnyCompletedBuild) {
         <div class="drafting-instructions">
@@ -144,14 +130,10 @@
     } @else {
       @if (!draftEnabled) {
         <section data-test-id="approval-needed">
-          @if (featureFlags.inAppDraftSignupForm.enabled && !onboardingRequest) {
+          @if (!onboardingRequest) {
             <button mat-flat-button color="primary" [routerLink]="['signup']">
               {{ t("sign_up_for_drafting") }}
             </button>
-          } @else if (!onboardingRequest) {
-            <a [href]="signupFormUrl" mat-flat-button color="primary" target="_blank" rel="noopener noreferrer">
-              {{ t("sign_up_for_drafting") }}
-            </a>
           } @else {
             <app-notice type="primary" icon="checkmark" mode="fill-dark">
               <p>
@@ -211,13 +193,18 @@
                     {{ t("generate_draft_button") }}
                   </button>
                   @if (hasConfigureSourcePermission) {
-                    <button mat-button data-test-id="configure-button" [routerLink]="['sources']">
+                    <button mat-button data-test-id="configure-button" [routerLink]="configureSourcesPath">
                       <mat-icon>settings</mat-icon>
                       {{ t("configure_sources") }}
                     </button>
                   }
                 } @else if (hasConfigureSourcePermission) {
-                  <button mat-flat-button data-test-id="configure-button" color="primary" [routerLink]="['sources']">
+                  <button
+                    mat-flat-button
+                    data-test-id="configure-button"
+                    color="primary"
+                    [routerLink]="configureSourcesPath"
+                  >
                     <mat-icon>settings</mat-icon>
                     {{ t("configure_sources") }}
                   </button>
@@ -294,7 +281,7 @@
           <mat-icon>add</mat-icon> {{ t("generate_new_draft") }}
         </button>
         @if (hasConfigureSourcePermission) {
-          <button mat-button data-test-id="configure-button" [routerLink]="['sources']">
+          <button mat-button data-test-id="configure-button" [routerLink]="configureSourcesPath">
             <mat-icon>settings</mat-icon> {{ t("configure_sources") }}
           </button>
         }
@@ -306,7 +293,7 @@
         This first check regards what leads up to the first configure button. -->
         @if (!isGenerationSupported || isDraftInProgress(draftJob) || hasAnyCompletedBuild) {
           @if (draftEnabled && isOnline) {
-            <button mat-button data-test-id="configure-button" color="primary" [routerLink]="['sources']">
+            <button mat-button data-test-id="configure-button" color="primary" [routerLink]="configureSourcesPath">
               <mat-icon>settings</mat-icon> {{ t("configure_sources") }}
             </button>
           }

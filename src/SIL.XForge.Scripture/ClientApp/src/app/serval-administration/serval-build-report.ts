@@ -1,6 +1,8 @@
 import { Canon } from '@sillsdev/scripture';
+import { notNull } from '../../type-utils';
 import { BuildDto } from '../machine-api/build-dto';
-import { booksFromScriptureRange } from '../shared/utils';
+import { expandNumbers, parseDate } from '../shared/utils';
+import { BuildConfidences } from '../translate/draft-generation/build-confidences/build-confidences';
 
 /**
  * A report of a Serval build, combining Serval-native data with SF project information and event metrics information.
@@ -11,15 +13,32 @@ export interface ServalBuildReportDto {
   project: BuildReportProject | undefined;
   timeline: BuildReportTimeline;
   config: BuildReportConfig;
-  problems: string[];
+  problems: BuildReportProblem[];
   draftGenerationRequestId: string | undefined;
   requesterSFUserId: string | undefined;
   status: DraftGenerationBuildStatus;
+  buildConfidences: BuildConfidences | undefined;
+}
+
+export type BuildReportProblemSource = 'local' | 'serval';
+function isBuildReportProblemSource(value: unknown): value is BuildReportProblemSource {
+  return value === 'local' || value === 'serval';
+}
+export type BuildReportProblemSeverity = 'warning' | 'error';
+function isBuildReportProblemSeverity(value: unknown): value is BuildReportProblemSeverity {
+  return value === 'warning' || value === 'error';
+}
+
+export interface BuildReportProblem {
+  source: BuildReportProblemSource;
+  severity: BuildReportProblemSeverity;
+  message: string;
 }
 
 /** SF project information for a build report entry.*/
 export interface BuildReportProject {
   sfProjectId: string;
+  ptProjectId?: string;
   shortName: string | undefined;
   name: string | undefined;
 }
@@ -70,16 +89,6 @@ export interface BuildReportProjectScriptureRange {
 /** Takes a ServalBuildReportDto with JSON-typed values (date strings, status strings) and converts them to proper
  * TypeScript types. */
 export function interpretTypes(report: ServalBuildReportDto): ServalBuildReportDto {
-  const parseDate = (value: unknown): Date | undefined => {
-    if (value instanceof Date) return value;
-    if (value == null) return undefined;
-    if (typeof value !== 'string' && typeof value !== 'number') return undefined;
-
-    const parsed: Date = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return undefined;
-    return parsed;
-  };
-
   const status: string = report.status;
   if (!isDraftGenerationBuildStatus(status)) {
     // Noisily handle invalid data.
@@ -91,6 +100,12 @@ export function interpretTypes(report: ServalBuildReportDto): ServalBuildReportD
     ...phase,
     started: parseDate(phase.started)
   }));
+  report.problems.forEach((problem: BuildReportProblem) => {
+    if (!isBuildReportProblemSource(problem.source))
+      throw Error(`Unknown BuildReportProblemSource when interpreting DTO: ${problem.source}`);
+    if (!isBuildReportProblemSeverity(problem.severity))
+      throw Error(`Unknown BuildReportProblemSeverity when interpreting DTO: ${problem.severity}`);
+  });
 
   return {
     ...report,
@@ -135,6 +150,12 @@ export function isDraftGenerationBuildStatus(value: string): value is DraftGener
   return draftGenerationBuildStatusValues.has(value);
 }
 
+/** A book identifier with optional chapter numbers. */
+export interface BookAndChapters {
+  bookId: string;
+  chapters?: number[];
+}
+
 /** Maps a project to the list of book identifiers involved in a build. */
 export interface ProjectBooks {
   sfProjectId: string;
@@ -142,12 +163,14 @@ export interface ProjectBooks {
   projectDisplayName: string;
   /** Short name of the project if available. */
   shortName?: string;
-  books: string[];
+  /** Project name if available. */
+  projectName?: string;
+  booksAndChapters: BookAndChapters[];
 }
 
 /**
  * Parses BuildReportProjectScriptureRange entries into ProjectBooks records by parsing semicolon-delimited scripture
- * ranges into individual book identifiers.
+ * ranges into individual book identifiers with optional chapter numbers.
  */
 export function toProjectBooks(ranges: BuildReportProjectScriptureRange[] | undefined): ProjectBooks[] {
   if (ranges == null) {
@@ -165,16 +188,36 @@ export function toProjectBooks(ranges: BuildReportProjectScriptureRange[] | unde
     }
 
     const displayName: string = buildProjectDisplayName(range.shortName, range.name, sfProjectId);
-    const bookNumbers: number[] = booksFromScriptureRange(scriptureRange);
-    const books: string[] = bookNumbers.map(bookNum => Canon.bookNumberToId(bookNum));
+    const booksAndChapters: BookAndChapters[] = parseBooksAndChapters(scriptureRange);
     projectBooks.push({
       sfProjectId: sfProjectId,
       projectDisplayName: displayName,
       shortName: range.shortName,
-      books: books
+      projectName: range.name,
+      booksAndChapters: booksAndChapters
     });
   }
   return projectBooks;
+}
+
+/**
+ * Parses a semicolon-delimited scripture range string into BookAndChapters entries.
+ * Format: "GEN10,11,16-19;EXO" → [{bookId: 'GEN', chapters: [10,11,16,17,18,19]}, {bookId: 'EXO'}]
+ */
+function parseBooksAndChapters(scriptureRange: string): BookAndChapters[] {
+  return scriptureRange
+    .split(';')
+    .map(segment => {
+      const bookId: string = Canon.bookIdToNumber(segment.slice(0, 3)) > 0 ? segment.slice(0, 3) : '';
+      if (bookId === '') return null;
+      const chapterPart: string = segment.slice(3);
+      if (chapterPart === '') {
+        return { bookId };
+      }
+      const chapters: number[] = expandNumbers(chapterPart);
+      return chapters.length > 0 ? { bookId, chapters } : { bookId };
+    })
+    .filter(notNull);
 }
 
 /** Builds a display name for a project from its short name, name, and ID, falling back gracefully. */

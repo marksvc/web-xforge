@@ -22,6 +22,7 @@ import { anything, deepEqual, mock, verify, when } from 'ts-mockito';
 import { ActivatedProjectService } from 'xforge-common/activated-project.service';
 import { DialogService } from 'xforge-common/dialog.service';
 import { I18nService } from 'xforge-common/i18n.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
@@ -111,6 +112,18 @@ describe('DraftUsfmFormatComponent', () => {
     expect(isDisabled).toBe(true);
   }));
 
+  it('allows selecting any book with a completed draft', fakeAsync(() => {
+    const env = new TestEnvironment({
+      project: {
+        translateConfig: { draftConfig: { currentScriptureRange: 'GEN;EXO;NUM;' } as DraftConfig } as TranslateConfig
+      }
+    });
+    tick(EDITOR_READY_TIMEOUT);
+    env.fixture.detectChanges();
+    tick(EDITOR_READY_TIMEOUT);
+    expect(env.component.booksWithDrafts).toEqual([1, 2, 4]);
+  }));
+
   it('navigates to book and chapter from route params', fakeAsync(() => {
     when(mockedActivatedRoute.params).thenReturn(of({ bookId: 'EXO', chapter: '2' }));
     const env = new TestEnvironment();
@@ -134,6 +147,12 @@ describe('DraftUsfmFormatComponent', () => {
   }));
 
   it('can navigate to book and chapter if first chapter has no draft', fakeAsync(() => {
+    const bookDraft: Map<string, DeltaOperation[]> = new Map<string, DeltaOperation[]>();
+    bookDraft.set('2', [
+      { insert: { chapter: { number: 2 } }, attributes: { style: 'c' } },
+      { insert: { verse: { number: 1 } }, attributes: { style: 'v' } },
+      { insert: 'Verse 1 text.' }
+    ]);
     const env = new TestEnvironment({
       project: {
         texts: [
@@ -143,21 +162,21 @@ describe('DraftUsfmFormatComponent', () => {
             hasSource: true,
             permissions: {}
           }
-        ]
-      }
+        ],
+        translateConfig: { draftConfig: { currentScriptureRange: 'LEV' } as DraftConfig } as TranslateConfig
+      },
+      bookDraft
     });
-    when(mockedProjectService.hasDraft(anything(), anything(), anything(), anything())).thenReturn(false);
     tick(EDITOR_READY_TIMEOUT);
     env.fixture.detectChanges();
     tick(EDITOR_READY_TIMEOUT);
     expect(env.component.bookNum).toBe(3);
-    // book 3 on the source starts at chapter 2
     expect(env.component.chapterNum).toBe(2);
-    expect(env.component.chaptersWithDrafts).toEqual([2, 3]);
+    expect(env.component.chaptersWithDrafts).toEqual([2]);
     verify(mockedDraftHandlingService.getBookDraft(anything(), anything())).once();
   }));
 
-  it('determines chapters with drafts based on translation source chapters', fakeAsync(() => {
+  it('determines chapters with drafts based on draft chapters', fakeAsync(() => {
     const env = new TestEnvironment({
       project: {
         texts: [
@@ -170,14 +189,13 @@ describe('DraftUsfmFormatComponent', () => {
         ]
       }
     });
-    when(mockedProjectService.hasDraft(anything(), anything(), anything(), anything())).thenReturn(true);
     tick(EDITOR_READY_TIMEOUT);
     env.fixture.detectChanges();
     tick(EDITOR_READY_TIMEOUT);
     expect(env.component.bookNum).toBe(1);
     expect(env.component.chapterNum).toBe(1);
-    // source has 3 chapters on book 1
-    expect(env.component.chaptersWithDrafts).toEqual([1, 2, 3]);
+    // draft has 2 chapters
+    expect(env.component.chaptersWithDrafts).toEqual([1, 2]);
     expect(env.component.showDraftSourceWarning).toBe(false);
     verify(mockedDraftHandlingService.getBookDraft(anything(), anything())).once();
   }));
@@ -188,14 +206,15 @@ describe('DraftUsfmFormatComponent', () => {
       project: {
         translateConfig: {
           draftConfig: {
-            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized }
+            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized },
+            currentScriptureRange: 'GEN;EXO;LEV'
           } as DraftConfig
         } as TranslateConfig
       }
     });
 
     verify(mockedDraftHandlingService.getBookDraft(anything(), anything())).once();
-    expect(env.component.chaptersWithDrafts.length).toEqual(3);
+    expect(env.component.chaptersWithDrafts.length).toEqual(2);
     expect(env.component.booksWithDrafts.length).toEqual(3);
 
     env.component.bookChanged(2);
@@ -238,7 +257,8 @@ describe('DraftUsfmFormatComponent', () => {
       project: {
         translateConfig: {
           draftConfig: {
-            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized }
+            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized },
+            currentScriptureRange: 'GEN;EXO'
           } as DraftConfig
         } as TranslateConfig,
         texts: [
@@ -273,7 +293,8 @@ describe('DraftUsfmFormatComponent', () => {
       project: {
         translateConfig: {
           draftConfig: {
-            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized }
+            usfmConfig: { paragraphFormat: ParagraphBreakFormat.MoveToEnd, quoteFormat: QuoteFormat.Denormalized },
+            currentScriptureRange: 'GEN;EXO'
           } as DraftConfig
         } as TranslateConfig
       }
@@ -338,11 +359,16 @@ class TestEnvironment {
   onlineStatusService: TestOnlineStatusService;
   private readonly realtimeService: TestRealtimeService = TestBed.inject<TestRealtimeService>(TestRealtimeService);
 
+  private translateConfig: Partial<TranslateConfig> = {
+    draftConfig: { currentScriptureRange: 'GEN;EXO' } as DraftConfig
+  };
+
   constructor(
     args: {
       project?: Partial<SFProjectProfile>;
       canDenormalizeQuotes?: boolean;
       userCanAccessDraftingSource?: boolean;
+      bookDraft?: Map<string, DeltaOperation[]>;
     } = {}
   ) {
     this.realtimeService.addSnapshot<User>(UserDoc.COLLECTION, {
@@ -360,7 +386,7 @@ class TestEnvironment {
       of(this.getTestBuildDto(args.canDenormalizeQuotes ?? true))
     );
     when(mockedUserService.getCurrentUser()).thenCall(() =>
-      this.realtimeService.subscribe(UserDoc.COLLECTION, this.userId)
+      this.realtimeService.subscribe(UserDoc.COLLECTION, this.userId, new DocSubscription('spec'))
     );
     const bookDraft: Map<string, DeltaOperation[]> = new Map<string, DeltaOperation[]>();
     bookDraft.set('1', [
@@ -368,13 +394,17 @@ class TestEnvironment {
       { insert: { verse: { number: 1 } }, attributes: { style: 'v' } },
       { insert: 'Verse 1 text.' }
     ]);
-    when(mockedDraftHandlingService.getBookDraft(anything(), anything())).thenReturn(of(bookDraft));
+    bookDraft.set('2', [
+      { insert: { chapter: { number: 2 } }, attributes: { style: 'c' } },
+      { insert: { verse: { number: 1 } }, attributes: { style: 'v' } },
+      { insert: 'Verse 1 text.' }
+    ]);
+    when(mockedDraftHandlingService.getBookDraft(anything(), anything())).thenResolve(args.bookDraft ?? bookDraft);
     when(mockedActivatedProjectService.projectId$).thenReturn(of(this.projectId));
     this.onlineStatusService.setIsOnline(true);
     when(mockedNoticeService.show(anything())).thenResolve();
     when(mockedDialogService.confirm(anything(), anything(), anything())).thenResolve(true);
     when(mockedServalAdministration.onlineRetrievePreTranslationStatus(anything())).thenResolve();
-    when(mockedProjectService.hasDraft(anything(), anything(), anything(), anything())).thenReturn(true);
     this.setupProject(args.project);
     this.fixture = TestBed.createComponent(DraftUsfmFormatComponent);
     this.component = this.fixture.componentInstance;
@@ -404,7 +434,7 @@ class TestEnvironment {
     return this.fixture.nativeElement.querySelector('.quote-format-warning');
   }
 
-  setupProject(project?: Partial<SFProjectProfile>): void {
+  private setupProject(project?: Partial<SFProjectProfile>): void {
     const texts: TextInfo[] = [
       {
         bookNum: 1,
@@ -437,7 +467,10 @@ class TestEnvironment {
     ];
     const projectDoc = {
       id: this.projectId,
-      data: createTestProjectProfile({ translateConfig: project?.translateConfig, texts: project?.texts ?? texts })
+      data: createTestProjectProfile({
+        translateConfig: project?.translateConfig ?? this.translateConfig,
+        texts: project?.texts ?? texts
+      })
     } as SFProjectProfileDoc;
     when(mockedActivatedProjectService.projectId).thenReturn(this.projectId);
     when(mockedActivatedProjectService.projectDoc$).thenReturn(of(projectDoc));
@@ -447,7 +480,7 @@ class TestEnvironment {
       id: 'source01',
       data: createTestProjectProfile({ texts })
     } as SFProjectProfileDoc;
-    when(mockedProjectService.getProfile('source01')).thenResolve(translateSourceProjectDoc);
+    when(mockedProjectService.getProfile('source01', anything())).thenResolve(translateSourceProjectDoc);
 
     const draftSources: DraftSourcesAsArrays = {
       trainingSources: [

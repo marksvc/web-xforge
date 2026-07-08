@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using EdjCase.JsonRpc.Common;
 using EdjCase.JsonRpc.Router.Defaults;
@@ -145,71 +146,6 @@ public class SFProjectsRpcControllerTests
 
         // SUT
         Assert.ThrowsAsync<ArgumentNullException>(() => env.Controller.Delete(Project01));
-        env.ExceptionHandler.Received().RecordEndpointInfoForException(Arg.Any<Dictionary<string, string>>());
-    }
-
-    [Test]
-    public async Task DeleteTrainingData_Success()
-    {
-        var env = new TestEnvironment();
-
-        // SUT
-        var result = await env.Controller.DeleteTrainingData(Project01, User02, Data01);
-        Assert.IsInstanceOf<RpcMethodSuccessResult>(result);
-        await env.TrainingDataService.Received().DeleteTrainingDataAsync(User01, Project01, User02, Data01);
-    }
-
-    [Test]
-    public async Task DeleteTrainingData_Forbidden()
-    {
-        var env = new TestEnvironment();
-        env.TrainingDataService.DeleteTrainingDataAsync(User01, Project01, User02, Data01)
-            .Throws(new ForbiddenException());
-
-        // SUT
-        var result = await env.Controller.DeleteTrainingData(Project01, User02, Data01);
-        Assert.IsInstanceOf<RpcMethodErrorResult>(result);
-        Assert.AreEqual(RpcControllerBase.ForbiddenErrorCode, (result as RpcMethodErrorResult)!.ErrorCode);
-    }
-
-    [Test]
-    public async Task DeleteTrainingData_InvalidParams()
-    {
-        var env = new TestEnvironment();
-        const string errorMessage = "Invalid Format";
-        env.TrainingDataService.DeleteTrainingDataAsync(User01, Project01, User02, Data01)
-            .Throws(new FormatException(errorMessage));
-
-        // SUT
-        var result = await env.Controller.DeleteTrainingData(Project01, User02, Data01);
-        Assert.IsInstanceOf<RpcMethodErrorResult>(result);
-        Assert.AreEqual(errorMessage, (result as RpcMethodErrorResult)!.Message);
-    }
-
-    [Test]
-    public async Task DeleteTrainingData_NotFound()
-    {
-        var env = new TestEnvironment();
-        const string errorMessage = "Not Found";
-        env.TrainingDataService.DeleteTrainingDataAsync(User01, Project01, User02, Data01)
-            .Throws(new DataNotFoundException(errorMessage));
-
-        // SUT
-        var result = await env.Controller.DeleteTrainingData(Project01, User02, Data01);
-        Assert.IsInstanceOf<RpcMethodErrorResult>(result);
-        Assert.AreEqual(errorMessage, (result as RpcMethodErrorResult)!.Message);
-        Assert.AreEqual(RpcControllerBase.NotFoundErrorCode, (result as RpcMethodErrorResult)!.ErrorCode);
-    }
-
-    [Test]
-    public void DeleteTrainingData_UnknownError()
-    {
-        var env = new TestEnvironment();
-        env.TrainingDataService.DeleteTrainingDataAsync(User01, Project01, User02, Data01)
-            .Throws(new ArgumentNullException());
-
-        // SUT
-        Assert.ThrowsAsync<ArgumentNullException>(() => env.Controller.DeleteTrainingData(Project01, User02, Data01));
         env.ExceptionHandler.Received().RecordEndpointInfoForException(Arg.Any<Dictionary<string, string>>());
     }
 
@@ -386,20 +322,22 @@ public class SFProjectsRpcControllerTests
     public async Task Invite_Success()
     {
         var env = new TestEnvironment();
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Returns(Task.FromResult(true));
 
         // SUT
         var result = await env.Controller.Invite(Project01, Email, Locale, Role);
         Assert.IsInstanceOf<RpcMethodSuccessResult>(result);
-        await env.SFProjectService.Received().InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl);
+        await env
+            .SFProjectService.Received()
+            .InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None);
     }
 
     [Test]
     public async Task Invite_SuccessAlreadyMember()
     {
         var env = new TestEnvironment();
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Returns(Task.FromResult(false));
 
         // SUT
@@ -409,14 +347,16 @@ public class SFProjectsRpcControllerTests
             SFProjectsRpcController.AlreadyProjectMemberResponse,
             (result as RpcMethodSuccessResult)!.ReturnObject
         );
-        await env.SFProjectService.Received().InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl);
+        await env
+            .SFProjectService.Received()
+            .InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None);
     }
 
     [Test]
     public async Task Invite_Forbidden()
     {
         var env = new TestEnvironment();
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Throws(new ForbiddenException());
 
         // SUT
@@ -430,7 +370,7 @@ public class SFProjectsRpcControllerTests
     {
         var env = new TestEnvironment();
         const string errorMessage = SFProjectService.InvalidEmailAddress;
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Throws(new InvalidOperationException(errorMessage));
 
         // SUT
@@ -445,7 +385,7 @@ public class SFProjectsRpcControllerTests
     {
         var env = new TestEnvironment();
         const string errorMessage = "Not Found";
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Throws(new DataNotFoundException(errorMessage));
 
         // SUT
@@ -459,7 +399,7 @@ public class SFProjectsRpcControllerTests
     public void Invite_UnknownError()
     {
         var env = new TestEnvironment();
-        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl)
+        env.SFProjectService.InviteAsync(User01, Project01, Email, Locale, Role, WebsiteUrl, CancellationToken.None)
             .Throws(new ArgumentNullException());
 
         // SUT

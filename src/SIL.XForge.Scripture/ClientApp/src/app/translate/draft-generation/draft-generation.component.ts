@@ -23,7 +23,6 @@ import { AuthService } from 'xforge-common/auth.service';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
 import { DialogService } from 'xforge-common/dialog.service';
 import { ExternalUrlService } from 'xforge-common/external-url.service';
-import { FeatureFlagService } from 'xforge-common/feature-flags/feature-flag.service';
 import { I18nService } from 'xforge-common/i18n.service';
 import { L10nNumberPipe } from 'xforge-common/l10n-number.pipe';
 import { L10nPercentPipe } from 'xforge-common/l10n-percent.pipe';
@@ -54,7 +53,6 @@ import { DRAFT_SIGNUP_RESPONSE_DAYS } from './draft-signup-form/draft-onboarding
 import { DraftSource } from './draft-source';
 import { DraftSourcesService } from './draft-sources.service';
 import { OnboardingRequest, OnboardingRequestService } from './onboarding-request.service';
-import { PreTranslationSignupUrlService } from './pretranslation-signup-url.service';
 import { SupportedBackTranslationLanguagesDialogComponent } from './supported-back-translation-languages-dialog/supported-back-translation-languages-dialog.component';
 
 @Component({
@@ -96,8 +94,6 @@ export class DraftGenerationComponent extends DataLoadingComponent implements On
   // This component url, but with a hash for opening a dialog
   supportedLanguagesUrl: RouterLink = { route: [], fragment: 'supported-languages' };
   draftHelp = this.i18n.interpolate('draft_generation.instructions_help');
-  showNtDraftingNotice = new Date() < new Date('2026-05-25');
-  ntDraftingNotice = this.i18n.interpolate('draft_generation.nt_drafting_notice');
 
   sourceLanguage?: string;
   targetLanguage?: string;
@@ -134,7 +130,6 @@ export class DraftGenerationComponent extends DataLoadingComponent implements On
   hasDraftBooksAvailable = false;
 
   isPreTranslationApproved = false;
-  signupFormUrl?: string;
   onboardingRequest?: OnboardingRequest | null;
   responseDays = DRAFT_SIGNUP_RESPONSE_DAYS;
 
@@ -159,11 +154,9 @@ export class DraftGenerationComponent extends DataLoadingComponent implements On
     private readonly nllbService: NllbLanguageService,
     protected readonly i18n: I18nService,
     private readonly onlineStatusService: OnlineStatusService,
-    private readonly preTranslationSignupUrlService: PreTranslationSignupUrlService,
-    private readonly draftingSignupService: OnboardingRequestService,
+    private readonly onboardingRequestService: OnboardingRequestService,
     protected readonly noticeService: NoticeService,
     protected readonly urlService: ExternalUrlService,
-    protected readonly featureFlags: FeatureFlagService,
     protected readonly draftOptionsService: DraftOptionsService,
     private readonly projectService: SFProjectService,
     private destroyRef: DestroyRef
@@ -269,14 +262,10 @@ export class DraftGenerationComponent extends DataLoadingComponent implements On
         this.isTargetLanguageSupported =
           !this.isBackTranslation || (await this.nllbService.isNllbLanguageAsync(this.targetLanguage));
 
-        if (!this.draftEnabled) {
-          this.signupFormUrl = await this.preTranslationSignupUrlService.generateSignupUrl();
-        }
-
         // Check if user has already submitted a signup for this project
         if (this.activatedProject.projectId != null) {
           try {
-            this.onboardingRequest = await this.draftingSignupService.getOpenOnboardingRequest(
+            this.onboardingRequest = await this.onboardingRequestService.getOpenOnboardingRequest(
               this.activatedProject.projectId
             );
           } catch {
@@ -326,6 +315,12 @@ export class DraftGenerationComponent extends DataLoadingComponent implements On
       this.draftOptionsService.areFormattingOptionsSupportedForBuild(this.lastCompletedBuild) &&
       !this.draftOptionsService.areFormattingOptionsSelected()
     );
+  }
+
+  get configureSourcesPath(): string[] {
+    const projectId = this.activatedProject.projectId;
+    if (projectId == null) return [];
+    return ['/projects', projectId, 'draft-generation', 'configure-sources'];
   }
 
   async generateDraftClicked(): Promise<void> {

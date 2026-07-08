@@ -84,6 +84,7 @@ public class ParatextService : DisposableBase, IParatextService
     private readonly DotNetCoreAlert _alertSystem;
     private readonly IDeltaUsxMapper _deltaUsxMapper;
     private readonly IAuthService _authService;
+    private readonly ISFProjectRights _projectRights;
     private readonly Dictionary<string, string> _forcedUsernames = [];
 
     public ParatextService(
@@ -102,7 +103,8 @@ public class ParatextService : DisposableBase, IParatextService
         ISFRestClientFactory restClientFactory,
         IHgWrapper hgWrapper,
         IDeltaUsxMapper deltaUsxMapper,
-        IAuthService authService
+        IAuthService authService,
+        ISFProjectRights projectRights
     )
     {
         _paratextOptions = paratextOptions;
@@ -122,6 +124,7 @@ public class ParatextService : DisposableBase, IParatextService
         _alertSystem = new DotNetCoreAlert(_logger);
         _deltaUsxMapper = deltaUsxMapper;
         _authService = authService;
+        _projectRights = projectRights;
 
         _httpClientHandler = new HttpClientHandler();
         _registryClient = new HttpClient(_httpClientHandler);
@@ -185,8 +188,6 @@ public class ParatextService : DisposableBase, IParatextService
         WritingSystemRepository.Initialize();
         ScrTextCollection.Initialize(SyncDir);
         InstallStyles();
-        // Allow use of custom versification systems
-        Versification.Table.Implementation = new ParatextVersificationTable();
     }
 
     /// <summary>
@@ -229,7 +230,6 @@ public class ParatextService : DisposableBase, IParatextService
             ProjectMetadata? projectMetadata = source.GetProjectMetadata(paratextId);
             SharedRepository? sendReceiveRepository = null;
             IEnumerable<ProjectMetadata> projectsMetadata = [];
-            IEnumerable<string> projectGuids = [];
             if (projectMetadata is not null)
             {
                 // Get the project license, so we can get the repositories for it
@@ -242,7 +242,6 @@ public class ParatextService : DisposableBase, IParatextService
 
                     // Set up the projects metadata
                     projectsMetadata = [projectMetadata];
-                    projectGuids = [projectMetadata.ProjectGuid.Id];
                 }
             }
 
@@ -254,18 +253,10 @@ public class ParatextService : DisposableBase, IParatextService
                     $"For SF user id {userSecret.Id}, while attempting to sync PT project id {paratextId}."
                 );
                 projectsMetadata = source.GetProjectsMetaData();
-                projectGuids = projectsMetadata.Select(pmd => pmd.ProjectGuid.Id);
                 sendReceiveRepository = repositories.FirstOrDefault(r => r.SendReceiveId.Id == paratextId);
             }
 
-            if (TryGetProject(userSecret, sendReceiveRepository, projectsMetadata, out ParatextProject ptProject))
-            {
-                if (!projectGuids.Contains(paratextId))
-                {
-                    SyncMetricsLog($"The project with PT ID {paratextId} did not have a full name available.");
-                }
-            }
-            else
+            if (!TryGetProject(userSecret, sendReceiveRepository, projectsMetadata, out ParatextProject ptProject))
             {
                 // See if this is a resource
                 IReadOnlyList<ParatextResource> resources = await GetResourcesInternalAsync(userSecret.Id, true, token);
@@ -1303,9 +1294,22 @@ public class ParatextService : DisposableBase, IParatextService
     }
 
     /// <summary> Gets note threads from the Paratext project and maps them to Scripture Forge models. </summary>
-    public IReadOnlyList<ParatextNote>? GetNoteThreads(UserSecret userSecret, string paratextId)
+    public async Task<IReadOnlyList<ParatextNote>?> GetNoteThreadsAsync(UserSecret userSecret, string paratextId)
     {
-        using ScrText scrText = ScrTextCollection.FindById(GetParatextUsername(userSecret), paratextId);
+        SFProject sfProject =
+            await _realtimeService.QuerySnapshots<SFProject>().FirstOrDefaultAsync(p => p.ParatextId == paratextId)
+            ?? throw new DataNotFoundException($"No SF project found with PT project ID {paratextId}.");
+        if (!_projectRights.HasRight(sfProject, userSecret.Id, SFProjectDomain.PTNoteThreads, Operation.View))
+        {
+            throw new ForbiddenException(
+                $"SF user ID {userSecret.Id} does not have PT note view access to SF project ID {sfProject.Id}."
+            );
+        }
+
+        string username =
+            GetParatextUsername(userSecret)
+            ?? throw new ForbiddenException($"SF user ID {userSecret.Id} does not have a Paratext username.");
+        using ScrText scrText = ScrTextCollection.FindById(username, paratextId);
         if (scrText == null)
             return null;
 
@@ -2836,8 +2840,10 @@ public class ParatextService : DisposableBase, IParatextService
                 // Extract to the resource directory
                 _fileSystemService.CreateDirectory(path);
                 await resource.InstallableResource.ExtractToDirectoryAsync(path);
-                await MigrateResourceIfRequiredAsync(username, targetParatextId, overrideLanguageId, token);
             }
+
+            // Perform migrations, as resources may not have had all migrations run on them
+            await MigrateResourceIfRequiredAsync(username, targetParatextId, overrideLanguageId, token);
         }
         else
         {

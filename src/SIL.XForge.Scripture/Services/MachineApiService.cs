@@ -3,8 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -17,6 +15,8 @@ using MongoDB.Bson;
 using Newtonsoft.Json;
 using Serval.Client;
 using SIL.Converters.Usj;
+using SIL.Machine.Corpora;
+using SIL.Machine.QualityEstimation;
 using SIL.ObjectModel;
 using SIL.Scripture;
 using SIL.XForge.Configuration;
@@ -43,9 +43,9 @@ namespace SIL.XForge.Scripture.Services;
 public class MachineApiService(
     IBackgroundJobClient backgroundJobClient,
     IDeltaUsxMapper deltaUsxMapper,
+    IRepository<DraftMetrics> draftMetrics,
     IEventMetricService eventMetricService,
     IExceptionHandler exceptionHandler,
-    IHttpRequestAccessor httpRequestAccessor,
     IHubContext<NotificationHub, INotifier> hubContext,
     IHubContext<DraftNotificationHub, IDraftNotifier> draftHubContext,
     ILogger<MachineApiService> logger,
@@ -56,7 +56,7 @@ public class MachineApiService(
     ISFProjectRights projectRights,
     ISFProjectService projectService,
     IRealtimeService realtimeService,
-    IOptions<ServalOptions> servalOptions,
+    IRepository<SiteConfig> siteConfigs,
     IOptions<SiteOptions> siteOptions,
     ISyncService syncService,
     ITranslationBuildsClient translationBuildsClient,
@@ -85,7 +85,7 @@ public class MachineApiService(
     /// The Finishing build state.
     /// </summary>
     /// <remarks>
-    /// SF returns this state while the webhook is running and the drafts are being downloaded to SF.
+    /// SF returns this state while the pre-translation drafts are being downloaded to SF.
     /// </remarks>
     internal const string BuildStateFinishing = "FINISHING";
 
@@ -748,7 +748,13 @@ public class MachineApiService(
         return result;
     }
 
-    public async Task BuildCompletedAsync(string sfProjectId, string buildId, string buildState, Uri websiteUrl)
+    public async Task BuildCompletedAsync(
+        string sfProjectId,
+        string buildId,
+        JobState buildState,
+        Uri websiteUrl,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
@@ -781,7 +787,8 @@ public class MachineApiService(
                         sfProjectId,
                         buildId,
                         buildState,
-                        websiteUrl
+                        websiteUrl,
+                        cancellationToken
                     );
                 }
             }
@@ -875,112 +882,6 @@ public class MachineApiService(
 
         // No build was cancelled
         return null;
-    }
-
-    public async Task ExecuteWebhookAsync(string json, string signature)
-    {
-        // Generate a signature for the JSON
-        string calculatedSignature = CalculateSignature(json);
-
-        // Ensure that the signatures match
-        if (signature != calculatedSignature)
-        {
-            throw new ArgumentException(@"Signatures do not match", nameof(signature));
-        }
-
-        // Get the translation id from the JSON
-        var anonymousType = new
-        {
-            Event = string.Empty,
-            Payload = new
-            {
-                Build = new { Id = string.Empty },
-                Engine = new { Id = string.Empty },
-                BuildState = string.Empty,
-            },
-        };
-        var delivery = JsonConvert.DeserializeAnonymousType(json, anonymousType);
-
-        // Retrieve the translation engine id from the delivery
-        string translationEngineId = delivery.Payload?.Engine?.Id;
-        if (string.IsNullOrWhiteSpace(translationEngineId))
-        {
-            throw new DataNotFoundException("A translation engine id could not be retrieved from the webhook");
-        }
-
-        // Get the project id from the project secret
-        string? projectId = await projectSecrets
-            .Query()
-            .Where(p => p.ServalData.PreTranslationEngineId == translationEngineId)
-            .Select(p => p.Id)
-            .FirstOrDefaultAsync();
-
-        // Ensure we have a project id
-        if (string.IsNullOrWhiteSpace(projectId))
-        {
-            // Log the error in the console. We do not need to throw it, as the engine will be for another SF environment
-            logger.LogWarning(
-                "A project id could not be found for translation engine id {translationEngineId}",
-                translationEngineId
-            );
-            return;
-        }
-
-        // Notify any SignalR clients subscribed to the project
-        string buildId = delivery.Payload.Build.Id;
-        string buildState = delivery.Payload.BuildState;
-        await hubContext.NotifyBuildProgress(projectId, new ServalBuildState { BuildId = buildId, State = buildState });
-
-        // We only support translation build finished events for completed builds
-        if (delivery.Event != nameof(WebhookEvent.TranslationBuildFinished))
-        {
-            return;
-        }
-
-        // Job was canceled or faulted
-        if (buildState != nameof(JobState.Completed))
-        {
-            backgroundJobClient.Enqueue<IMachineApiService>(r =>
-                r.BuildCompletedAsync(projectId, buildId, buildState, httpRequestAccessor.SiteRoot)
-            );
-            return;
-        }
-
-        // Add the draftGenerationRequestId to associate with other events.
-        string? draftGenerationRequestId = await GetDraftGenerationRequestIdForBuildAsync(projectId, buildId);
-        if (!string.IsNullOrEmpty(draftGenerationRequestId))
-        {
-            Activity.Current?.AddTag(MachineProjectService.DraftGenerationRequestIdKey, draftGenerationRequestId);
-        }
-
-        // Record that the webhook was run successfully
-        var arguments = new Dictionary<string, object>
-        {
-            { "buildId", buildId },
-            { "buildState", buildState },
-            { "event", delivery.Event },
-            { "translationEngineId", delivery.Payload.Engine.Id },
-        };
-        await eventMetricService.SaveEventMetricAsync(
-            projectId,
-            userId: null,
-            nameof(ExecuteWebhookAsync),
-            EventScope.Drafting,
-            arguments,
-            result: buildId
-        );
-
-        // Run the background job
-        string jobId = backgroundJobClient.Enqueue<IMachineApiService>(r =>
-            r.RetrievePreTranslationStatusAsync(projectId, CancellationToken.None)
-        );
-
-        // Run the build completed job afterward, which will notify the user if needed
-        backgroundJobClient.ContinueJobWith<IMachineApiService>(
-            jobId,
-            r => r.BuildCompletedAsync(projectId, buildId, buildState, httpRequestAccessor.SiteRoot),
-            JobContinuationOptions.OnAnyFinishedState
-        );
     }
 
     public async Task<ServalBuildDto?> GetBuildAsync(
@@ -1182,6 +1083,32 @@ public class MachineApiService(
             .Values.GroupBy(entry => entry.sfProjectId)
             .ToDictionary(group => group.Key, group => group.First().sfProject);
 
+        // Build a list of project ids and build ids for the draft metric ids
+        // for all projects with quality estimation configured.
+        List<string> draftMetricIds = [];
+        foreach (TranslationBuild translationBuild in translationBuilds)
+        {
+            if (
+                engineToProject.TryGetValue(
+                    translationBuild.Engine.Id,
+                    out (string sfProjectId, SFProject? sfProject) project
+                ) && project.sfProject?.TranslateConfig.DraftConfig.QualityEstimationConfig is not null
+            )
+            {
+                draftMetricIds.Add($"{project.sfProjectId}:{translationBuild.Id}");
+            }
+        }
+
+        // Get the draft metrics for the specified projects/builds
+        List<DraftMetrics> draftMetricsForBuilds = [];
+        if (draftMetricIds.Count > 0)
+        {
+            draftMetricsForBuilds = await draftMetrics
+                .Query()
+                .Where(dm => draftMetricIds.Contains(dm.Id))
+                .ToListAsync(cancellationToken);
+        }
+
         // Build reports from Serval builds
         HashSet<string> matchedRequestIds = [];
         List<ServalBuildReportDto> reports = [];
@@ -1192,6 +1119,7 @@ public class MachineApiService(
                 engineToProject,
                 eventsByProject,
                 projectSnapshots,
+                draftMetricsForBuilds,
                 cancellationToken
             );
             if (report.DraftGenerationRequestId != null)
@@ -1221,6 +1149,61 @@ public class MachineApiService(
         reports.AddRange(eventsOnlyReports);
 
         return reports;
+    }
+
+    /// <summary>
+    /// Gets the confidence values for the specified project and build.
+    /// </summary>
+    /// <param name="curUserId">The current user identifier.</param>
+    /// <param name="sfProjectId">The Scripture Forge project identifier.</param>
+    /// <param name="buildId">The build identifier.</param>
+    /// <param name="isServalAdmin">If <c>true</c>, the current user is a Serval Administrator.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// The confidence values for the books and chapters, and the quality estimation configuration used,
+    /// or <c>null</c> if the confidence data does not exist for the build.
+    /// </returns>
+    /// <exception cref="DataNotFoundException">The project does not exist.</exception>
+    public async Task<BuildConfidences?> GetBuildConfidencesAsync(
+        string curUserId,
+        string sfProjectId,
+        string buildId,
+        bool isServalAdmin,
+        CancellationToken cancellationToken
+    )
+    {
+        // Ensure that the user has permission
+        await EnsureProjectPermissionAsync(curUserId, sfProjectId, isServalAdmin, cancellationToken);
+
+        // Retrieve the draft metrics, if they exist, or throw an error if they do not
+        Attempt<DraftMetrics> attempt = await draftMetrics.TryGetAsync(
+            DraftMetrics.GetDocId(sfProjectId, buildId),
+            cancellationToken
+        );
+        if (attempt.Success)
+        {
+            return MapBuildConfidences(attempt.Result);
+        }
+
+        return null;
+    }
+
+    private static BuildConfidences? MapBuildConfidences(DraftMetrics? draftMetrics)
+    {
+        if (draftMetrics is null)
+        {
+            return null;
+        }
+
+        string[] id = draftMetrics.Id.Split(':');
+        return new BuildConfidences
+        {
+            ProjectId = id[0],
+            BuildId = id[1],
+            BookConfidences = draftMetrics.BookConfidences,
+            ChapterConfidences = draftMetrics.ChapterConfidences,
+            LowestConfidence = draftMetrics.BookConfidences.OrderBy(b => b.Usability).FirstOrDefault(),
+        };
     }
 
     /// <summary>
@@ -1336,6 +1319,7 @@ public class MachineApiService(
         Dictionary<string, (string sfProjectId, SFProject? sfProject)> engineToProject,
         Dictionary<string, List<EventMetric>> eventsByProject,
         Dictionary<string, SFProject?> projectSnapshots,
+        List<DraftMetrics> draftMetricsForBuilds,
         CancellationToken cancellationToken
     )
     {
@@ -1350,6 +1334,7 @@ public class MachineApiService(
             projectInfo = new BuildReportProject
             {
                 SFProjectId = sfProjectId,
+                PTProjectId = sfProject?.ParatextId,
                 ShortName = sfProject?.ShortName,
                 Name = sfProject?.Name,
             };
@@ -1375,15 +1360,26 @@ public class MachineApiService(
         // Build the timeline
         BuildReportTimeline timeline = BuildTimeline(translationBuild, projectEvents, draftGenerationRequestId);
 
+        // Identify problems
+        List<BuildReportProblem> problems = ExtractProblems(translationBuild, projectEvents);
+
+        // Get the draft metrics for the build
+        DraftMetrics buildDraftMetrics =
+            sfProjectId != null
+                ? draftMetricsForBuilds.SingleOrDefault(dm => dm.Id == $"{sfProjectId}:{buildDto.Id}")
+                : null;
+
         return new ServalBuildReportDto
         {
             Build = buildDto,
             Project = projectInfo,
             Timeline = timeline,
             Config = config,
+            Problems = problems,
             DraftGenerationRequestId = draftGenerationRequestId,
             RequesterSFUserId = requesterUserId,
             Status = ToDraftGenerationBuildStatus(translationBuild.State),
+            BuildConfidences = MapBuildConfidences(buildDraftMetrics),
         };
     }
 
@@ -1413,6 +1409,66 @@ public class MachineApiService(
     {
         EventMetric? buildEvent = FindBuildProjectEvent(projectEvents, servalBuildId);
         return buildEvent?.UserId;
+    }
+
+    /// <summary>
+    /// Gathers problems for a build report from the Serval build state, message, warnings,
+    /// and any SF event exceptions.
+    /// </summary>
+    private static List<BuildReportProblem> ExtractProblems(
+        TranslationBuild translationBuild,
+        List<EventMetric> projectEvents
+    )
+    {
+        List<BuildReportProblem> problems = [];
+
+        // SF (local) problems: exceptions from BuildProjectAsync events
+        EventMetric? buildEvent = FindBuildProjectEvent(projectEvents, translationBuild.Id);
+        if (!string.IsNullOrEmpty(buildEvent?.Exception))
+        {
+            problems.Add(
+                new BuildReportProblem
+                {
+                    Source = BuildReportProblemSource.Local,
+                    Severity = BuildReportProblemSeverity.Error,
+                    Message = buildEvent.Exception,
+                }
+            );
+        }
+
+        // Serval problems: faulted build
+        if (translationBuild.State == JobState.Faulted)
+        {
+            string faultedMessage = !string.IsNullOrEmpty(translationBuild.Message)
+                ? $"Faulted: {translationBuild.Message}"
+                : "Serval faulted the build for an unknown reason.";
+            problems.Add(
+                new BuildReportProblem
+                {
+                    Source = BuildReportProblemSource.Serval,
+                    Severity = BuildReportProblemSeverity.Error,
+                    Message = faultedMessage,
+                }
+            );
+        }
+
+        // Serval problems: execution data warnings
+        if (translationBuild.ExecutionData?.Warnings is { Count: > 0 } warnings)
+        {
+            foreach (string warning in warnings)
+            {
+                problems.Add(
+                    new BuildReportProblem
+                    {
+                        Source = BuildReportProblemSource.Serval,
+                        Severity = BuildReportProblemSeverity.Warning,
+                        Message = warning,
+                    }
+                );
+            }
+        }
+
+        return problems;
     }
 
     /// <summary>
@@ -1665,7 +1721,15 @@ public class MachineApiService(
                                 RequestTime = sfUserRequested,
                             },
                             Config = new BuildReportConfig(),
-                            Problems = ["No Serval build was reported for this draft generation request."],
+                            Problems =
+                            [
+                                new BuildReportProblem
+                                {
+                                    Source = BuildReportProblemSource.Local,
+                                    Severity = BuildReportProblemSeverity.Error,
+                                    Message = "No Serval build was reported for this draft generation request.",
+                                },
+                            ],
                             DraftGenerationRequestId = requestId,
                             RequesterSFUserId = startEvent?.UserId,
                             Status = status,
@@ -1700,7 +1764,15 @@ public class MachineApiService(
                                     RequestTime = sfUserRequested,
                                 },
                                 Config = new BuildReportConfig(),
-                                Problems = ["No Serval build was reported for this draft generation request."],
+                                Problems =
+                                [
+                                    new BuildReportProblem
+                                    {
+                                        Source = BuildReportProblemSource.Local,
+                                        Severity = BuildReportProblemSeverity.Error,
+                                        Message = "No Serval build was reported for this draft generation request.",
+                                    },
+                                ],
                                 RequesterSFUserId = startEvent.UserId,
                                 Status = DraftGenerationBuildStatus.UserRequested,
                             }
@@ -1963,37 +2035,6 @@ public class MachineApiService(
         return translationEngine;
     }
 
-    public async Task<PreTranslationDto> GetPreTranslationAsync(
-        string curUserId,
-        string sfProjectId,
-        int bookNum,
-        int chapterNum,
-        CancellationToken cancellationToken
-    )
-    {
-        // Create the DTO to return
-        PreTranslationDto preTranslation = new PreTranslationDto();
-
-        // Ensure that the user has permission
-        await EnsureProjectPermissionAsync(curUserId, sfProjectId, isServalAdmin: false, cancellationToken);
-
-        try
-        {
-            preTranslation.PreTranslations = await preTranslationService.GetPreTranslationsAsync(
-                sfProjectId,
-                bookNum,
-                chapterNum,
-                cancellationToken
-            );
-        }
-        catch (ServalApiException e)
-        {
-            ProcessServalApiException(e);
-        }
-
-        return preTranslation;
-    }
-
     public async Task<Dictionary<string, Snapshot<TextData>>> GetPreTranslationDeltaAsync(
         string curUserId,
         string sfProjectId,
@@ -2092,8 +2133,9 @@ public class MachineApiService(
             }
             else
             {
-                // If the webhook is running, and no build is queued, display that as a build state to the user
-                // We don't show this if a build is queued, as we will want that build's state to be displayed
+                // If the pre-translations are being retrieved, and no build is queued,
+                // display that as a build state to the user. We don't show this if a build is queued,
+                // as we will want that build's state to be displayed.
                 if (preTranslate && queuedAt is null && projectSecret.ServalData.PreTranslationsRetrieved == false)
                 {
                     buildDto = new ServalBuildDto
@@ -2454,6 +2496,80 @@ public class MachineApiService(
     }
 
     /// <summary>
+    /// Processes a build, and retrieves the pre-translations for it
+    /// </summary>
+    /// <param name="translationEngineId">The translation engine identifier.</param>
+    /// <param name="buildId">The build identifier.</param>
+    /// <param name="buildState">The build state.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>An asynchronous task.</returns>
+    public async Task ProcessBuildAsync(
+        string translationEngineId,
+        string buildId,
+        JobState buildState,
+        CancellationToken cancellationToken
+    )
+    {
+        // Get the project id from the project secret
+        string? projectId = await projectSecrets
+            .Query()
+            .Where(p => p.ServalData.PreTranslationEngineId == translationEngineId)
+            .Select(p => p.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        // Ensure we have a project id
+        if (string.IsNullOrWhiteSpace(projectId))
+        {
+            // Log the error in the console. We do not need to throw it, as the engine will be for another SF environment
+            logger.LogWarning(
+                "A project id could not be found for translation engine id {translationEngineId}",
+                translationEngineId
+            );
+            return;
+        }
+
+        // Notify any SignalR clients subscribed to the project
+        await hubContext.NotifyBuildProgress(
+            projectId,
+            new ServalBuildState { BuildId = buildId, State = buildState.ToString() }
+        );
+
+        // Job was canceled or faulted
+        if (buildState != JobState.Completed)
+        {
+            backgroundJobClient.Enqueue<IMachineApiService>(r =>
+                r.BuildCompletedAsync(
+                    projectId,
+                    buildId,
+                    buildState,
+                    siteOptions.Value.WebsiteUrl,
+                    CancellationToken.None
+                )
+            );
+            return;
+        }
+
+        // Run the background job
+        string jobId = backgroundJobClient.Enqueue<IMachineApiService>(r =>
+            r.RetrievePreTranslationStatusAsync(projectId, CancellationToken.None)
+        );
+
+        // Run the build completed job afterward, which will notify the user if needed
+        backgroundJobClient.ContinueJobWith<IMachineApiService>(
+            jobId,
+            r =>
+                r.BuildCompletedAsync(
+                    projectId,
+                    buildId,
+                    buildState,
+                    siteOptions.Value.WebsiteUrl,
+                    CancellationToken.None
+                ),
+            JobContinuationOptions.OnAnyFinishedState
+        );
+    }
+
+    /// <summary>
     /// Retrieves the pre-translation status and text from Serval.
     /// </summary>
     /// <param name="sfProjectId">The Scripture Forge project identifier.</param>
@@ -2524,7 +2640,8 @@ public class MachineApiService(
                 );
 
                 // Update the pre-translation text documents
-                await UpdatePreTranslationTextDocumentsAsync(sfProjectId, cancellationToken);
+                string? buildId = translationBuild.Id;
+                await UpdatePreTranslationTextDocumentsAsync(sfProjectId, buildId, cancellationToken);
 
                 // Update the drafted scripture range to include the current scripture range
                 string draftedScriptureRange =
@@ -2546,7 +2663,6 @@ public class MachineApiService(
                 );
 
                 // Notify any SignalR clients subscribed to the project
-                string? buildId = translationBuild.Id;
                 await hubContext.NotifyBuildProgress(
                     sfProjectId,
                     new ServalBuildState { BuildId = buildId, State = nameof(ServalData.PreTranslationsRetrieved) }
@@ -2677,6 +2793,62 @@ public class MachineApiService(
         if (!projectRights.HasRight(projectDoc.Data, curUserId, SFProjectDomain.Drafts, Operation.Create))
         {
             throw new ForbiddenException();
+        }
+
+        // See if there is a build limit enforced
+        SiteConfig? siteConfig = await siteConfigs
+            .Query()
+            .FirstOrDefaultAsync(s => s.Name == siteOptions.Value.Id, cancellationToken);
+
+        // Check the build quota for the last day
+        if (siteConfig is not null && siteConfig.BuildQuotaPerDay > 0)
+        {
+            // Get all build events during the last day
+            QueryResults<EventMetric> eventMetrics = await eventMetricService.GetEventMetricsAsync(
+                buildConfig.ProjectId,
+                scopes: [EventScope.Drafting],
+                eventTypes: [nameof(MachineProjectService.BuildProjectAsync)],
+                fromDate: DateTime.UtcNow.AddDays(-1),
+                pageSize: 0 // Use a zero page size as we only want the count not the results
+            );
+            if (eventMetrics.UnpagedCount >= siteConfig.BuildQuotaPerDay)
+            {
+                throw new LimitExceededException("Build quota exceeded.");
+            }
+        }
+
+        // Check the build quota for the last week
+        if (siteConfig is not null && siteConfig.BuildQuotaPerWeek > 0)
+        {
+            // Get all build events during the last week
+            QueryResults<EventMetric> eventMetrics = await eventMetricService.GetEventMetricsAsync(
+                buildConfig.ProjectId,
+                scopes: [EventScope.Drafting],
+                eventTypes: [nameof(MachineProjectService.BuildProjectAsync)],
+                fromDate: DateTime.UtcNow.AddDays(-7),
+                pageSize: 0 // Use a zero page size as we only want the count not the results
+            );
+            if (eventMetrics.UnpagedCount >= siteConfig.BuildQuotaPerWeek)
+            {
+                throw new LimitExceededException("Build quota exceeded.");
+            }
+        }
+
+        // Check the build quota for the last month
+        if (siteConfig is not null && siteConfig.BuildQuotaPerMonth > 0)
+        {
+            // Get all build events during the last month
+            QueryResults<EventMetric> eventMetrics = await eventMetricService.GetEventMetricsAsync(
+                buildConfig.ProjectId,
+                scopes: [EventScope.Drafting],
+                eventTypes: [nameof(MachineProjectService.BuildProjectAsync)],
+                fromDate: DateTime.UtcNow.AddMonths(-1),
+                pageSize: 0 // Use a zero page size as we only want the count not the results
+            );
+            if (eventMetrics.UnpagedCount >= siteConfig.BuildQuotaPerMonth)
+            {
+                throw new LimitExceededException("Build quota exceeded.");
+            }
         }
 
         // Save the selected books
@@ -2844,28 +3016,17 @@ public class MachineApiService(
     }
 
     /// <summary>
-    /// Calculate the SHA256 HMAC signature for the given JSON payload using the webhook secret.
-    /// </summary>
-    /// <param name="json">The JSON payload.</param>
-    /// <returns>The SHA256 HMAC signature.</returns>
-    /// <remarks>This method is internal so unit tests can use it.</remarks>
-    internal string CalculateSignature(string json)
-    {
-        using HMACSHA256 hmacHasher = new HMACSHA256(Encoding.UTF8.GetBytes(servalOptions.Value.WebhookSecret));
-        byte[] hash = hmacHasher.ComputeHash(Encoding.UTF8.GetBytes(json));
-        return $"sha256={Convert.ToHexString(hash)}";
-    }
-
-    /// <summary>
     /// Updates the text documents locally with the latest pre-translation drafts.
     /// </summary>
     /// <param name="sfProjectId">The Scripture Forge project identifier.</param>
+    /// <param name="buildId">The Serval build identifier.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>An asynchronous task.</returns>
     /// <exception cref="DataNotFoundException">Required data could not be found.</exception>
     /// <remarks>This can be mocked in unit tests.</remarks>
     protected internal virtual async Task UpdatePreTranslationTextDocumentsAsync(
         string sfProjectId,
+        string buildId,
         CancellationToken cancellationToken
     )
     {
@@ -2917,6 +3078,14 @@ public class MachineApiService(
             throw new ForbiddenException();
         }
 
+        // Only calculate quality estimation if the project is configured for it, and we have not calculated it already
+        bool calculateQualityEstimation = projectDoc.Data.TranslateConfig.DraftConfig.QualityEstimationConfig != null;
+
+        // Retrieve the pre-translation verse confidences from Serval
+        List<VerseConfidence> verseConfidences = calculateQualityEstimation
+            ? [.. await preTranslationService.GetVerseConfidencesAsync(sfProjectId, cancellationToken)]
+            : [];
+
         // For every text we have a draft applied to, get the pre-translation
         foreach (
             (string bookId, List<int> chapters) in ScriptureRangeParser.GetChapters(
@@ -2963,6 +3132,53 @@ public class MachineApiService(
                     await SaveTextDocumentAsync(textDocument, usj);
                 }
             }
+        }
+
+        // Generate the draft metrics containing the confidence scores
+        if (calculateQualityEstimation)
+        {
+            ChrF3QualityEstimator estimator = new ChrF3QualityEstimator(
+                projectDoc.Data.TranslateConfig.DraftConfig.QualityEstimationConfig.Slope,
+                projectDoc.Data.TranslateConfig.DraftConfig.QualityEstimationConfig.Intercept
+            );
+            (
+                List<ScriptureSegmentUsability> _, // We do not require segment level confidence values
+                List<ScriptureChapterUsability> usabilityChapters,
+                List<ScriptureBookUsability> usabilityBooks
+            ) = estimator.EstimateQuality(
+                verseConfidences.Select(vc => (new ScriptureRef(vc.ToVerseRef()), vc.Confidence))
+            );
+            var entity = new DraftMetrics
+            {
+                Id = DraftMetrics.GetDocId(sfProjectId, buildId),
+                BookConfidences =
+                [
+                    .. usabilityBooks.Select(b => new BookConfidence
+                    {
+                        BookNum = Canon.BookIdToNumber(b.Book),
+                        Confidence = b.Confidence,
+                        Label = b.Label.ToString(),
+                        ProjectedChrF3 = b.ProjectedChrF3,
+                        Usability = b.Usability,
+                    }),
+                ],
+                ChapterConfidences =
+                [
+                    .. usabilityChapters.Select(c => new ChapterConfidence
+                    {
+                        BookNum = Canon.BookIdToNumber(c.Book),
+                        ChapterNum = c.Chapter,
+                        Confidence = c.Confidence,
+                        Label = c.Label.ToString(),
+                        ProjectedChrF3 = c.ProjectedChrF3,
+                        Usability = c.Usability,
+                    }),
+                ],
+                QualityEstimationConfig = projectDoc.Data.TranslateConfig.DraftConfig.QualityEstimationConfig,
+                VerseConfidences = verseConfidences,
+                DateUpdated = DateTime.UtcNow,
+            };
+            await draftMetrics.ReplaceAsync(entity, upsert: true, cancellationToken);
         }
     }
 
@@ -3020,6 +3236,7 @@ public class MachineApiService(
                         PretranslateCount = executionData.PretranslateCount,
                         SourceLanguageTag = executionData.EngineSourceLanguageTag,
                         TargetLanguageTag = executionData.EngineTargetLanguageTag,
+                        Warnings = [.. executionData.Warnings],
                     },
         };
 
@@ -3058,7 +3275,7 @@ public class MachineApiService(
         {
             // We are using the TranslationBuild.Pretranslate.SourceFilters.ScriptureRange to find the
             // books selected for drafting. Some projects may have used the now obsolete field
-            // TranslationBuild.Pretranslate.ScriptureRange and will not get checked for webhook failures.
+            // TranslationBuild.Pretranslate.ScriptureRange.
             foreach (ParallelCorpusFilter source in ptc.SourceFilters?.Where(s => s.ScriptureRange is not null) ?? [])
             {
                 ParseScriptureRange(source.ScriptureRange, scriptureRangeParser, ref booksWithDrafts);

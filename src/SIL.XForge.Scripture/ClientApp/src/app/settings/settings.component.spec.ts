@@ -190,12 +190,12 @@ describe('SettingsComponent', () => {
     }));
 
     describe('Translation Suggestions options', () => {
-      it('should see login button when Paratext account not connected', fakeAsync(() => {
+      it('should show the Paratext account notice when Paratext account not connected', fakeAsync(() => {
         const env = new TestEnvironment();
         env.setupProject({ translateConfig: { translationSuggestionsEnabled: true } });
         when(mockedParatextService.getParatextUsername()).thenReturn(of(undefined));
         env.wait();
-        expect(env.loginButton).not.toBeNull();
+        expect(env.paratextAccountNotice).not.toBeNull();
         expect(env.inputElement(env.translationSuggestionsCheckbox).disabled).toBe(false);
         expect(env.basedOnSelect).not.toBeNull();
       }));
@@ -769,8 +769,8 @@ class TestEnvironment {
     when(mockedSFProjectService.onlineDelete(anything())).thenResolve();
     when(mockedSFProjectService.onlineUpdateSettings('project01', anything())).thenResolve();
     when(mockedSFProjectService.onlineSetRoleProjectPermissions('project01', anything(), anything())).thenResolve();
-    when(mockedSFProjectService.get('project01')).thenCall(() =>
-      this.realtimeService.subscribe(SFProjectDoc.COLLECTION, 'project01')
+    when(mockedSFProjectService.subscribe('project01', anything())).thenCall((id, subscription) =>
+      this.realtimeService.subscribe(SFProjectDoc.COLLECTION, 'project01', subscription)
     );
     this.testOnlineStatusService.setIsOnline(hasConnection);
 
@@ -815,11 +815,11 @@ class TestEnvironment {
       }
     ]);
 
-    when(mockedSFProjectService.queryAudioText(anything(), anything())).thenCall(sfProjectId => {
+    when(mockedSFProjectService.queryAudioText(anything(), anything())).thenCall(async sfProjectId => {
       const queryParams: QueryParameters = {
         [obj<TextAudio>().pathStr(t => t.projectRef)]: sfProjectId
       };
-      return this.realtimeService.subscribeQuery(TextAudioDoc.COLLECTION, queryParams, noopDestroyRef);
+      return await this.realtimeService.subscribeQuery(TextAudioDoc.COLLECTION, 'spec', queryParams, noopDestroyRef);
     });
 
     this.fixture = TestBed.createComponent(SettingsComponent);
@@ -847,8 +847,8 @@ class TestEnvironment {
     return this.fixture.debugElement.query(By.css('#based-on-status'));
   }
 
-  get loginButton(): DebugElement {
-    return this.fixture.debugElement.query(By.css('#btn-log-in-settings'));
+  get paratextAccountNotice(): DebugElement {
+    return this.fixture.debugElement.query(By.css('#paratext-account-not-connected'));
   }
 
   get checkingCheckbox(): DebugElement {

@@ -1,7 +1,5 @@
-#nullable disable warnings
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -22,9 +20,8 @@ public class PreTranslationServiceTests
     private const string ParallelCorpus01 = "parallelCorpus01";
     private const string TranslationEngine01 = "translationEngine01";
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task GetPreTranslationParametersAsync_CompatibleWithLegacyCorpora(bool uploadParatextZipFile)
+    [Test]
+    public async Task GetPreTranslationParametersAsync_CompatibleWithLegacyCorpora()
     {
         // Set up test environment
         var env = new TestEnvironment();
@@ -40,19 +37,18 @@ public class PreTranslationServiceTests
                     },
                     {
                         Corpus01,
-                        new ServalCorpus { PreTranslate = true, UploadParatextZipFile = uploadParatextZipFile }
+                        new ServalCorpus { PreTranslate = true }
                     },
                 },
             }
         );
 
         // SUT
-        (string translationEngineId, string corpusId, string parallelCorpusId, bool useParatextVerseRef) =
+        (string translationEngineId, string? corpusId, string? parallelCorpusId) =
             await env.Service.GetPreTranslationParametersAsync(Project01);
         Assert.AreEqual(TranslationEngine01, translationEngineId);
         Assert.AreEqual(Corpus01, corpusId);
         Assert.IsNull(parallelCorpusId);
-        Assert.AreEqual(uploadParatextZipFile, useParatextVerseRef);
     }
 
     [Test]
@@ -69,12 +65,11 @@ public class PreTranslationServiceTests
         );
 
         // SUT
-        (string translationEngineId, string corpusId, string parallelCorpusId, bool useParatextVerseRef) =
+        (string translationEngineId, string? corpusId, string? parallelCorpusId) =
             await env.Service.GetPreTranslationParametersAsync(Project01);
         Assert.AreEqual(TranslationEngine01, translationEngineId);
         Assert.IsNull(corpusId);
         Assert.AreEqual(ParallelCorpus01, parallelCorpusId);
-        Assert.IsTrue(useParatextVerseRef);
     }
 
     [Test]
@@ -123,345 +118,11 @@ public class PreTranslationServiceTests
     }
 
     [Test]
-    public async Task GetPreTranslationsAsync_CombinesSegmentedVerses()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
-        const int bookNum = 64;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum, chapterNum);
-        env.TranslationEnginesClient.GetAllPretranslationsAsync(
-                TranslationEngine01,
-                ParallelCorpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(
-                Task.FromResult<IList<Pretranslation>>([
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:mt1_001"],
-                        Translation = "3 John",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001"],
-                        Translation = "By the old man,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001_001"],
-                        Translation = "To my dear friend Gaius,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001_002"],
-                        Translation = "whom I love in the truth:",
-                    },
-                ])
-            );
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.AreEqual(1, actual.Length);
-        Assert.AreEqual("verse_1_1", actual.First().Reference);
-        Assert.AreEqual(
-            "By the old man, To my dear friend Gaius, whom I love in the truth: ",
-            actual.First().Translation
-        );
-    }
-
-    [Test]
-    [Obsolete("Tests legacy corpus")]
-    public async Task GetPreTranslationsAsync_LegacyCorpus()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(new TestEnvironmentOptions { MockLegacyPreTranslationParameters = true });
-        const int bookNum = 64;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum, chapterNum);
-        env.TranslationEnginesClient.GetAllCorpusPretranslationsAsync(
-                TranslationEngine01,
-                Corpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(
-                Task.FromResult<IList<Pretranslation>>([
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:mt1_001"],
-                        Translation = "3 John",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001"],
-                        Translation = "By the old man,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001_001"],
-                        Translation = "To my dear friend Gaius,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "64_1",
-                        TargetRefs = ["64_1:verse_001_001_002"],
-                        Translation = "whom I love in the truth:",
-                    },
-                ])
-            );
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.AreEqual(1, actual.Length);
-        Assert.AreEqual("verse_1_1", actual.First().Reference);
-        Assert.AreEqual(
-            "By the old man, To my dear friend Gaius, whom I love in the truth: ",
-            actual.First().Translation
-        );
-    }
-
-    [Test]
-    public async Task GetPreTranslationsAsync_ReturnsEmptyArrayIfNoPreTranslations_Paratext()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
-        const int bookNum = 40;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum);
-        env.TranslationEnginesClient.GetAllPretranslationsAsync(
-                TranslationEngine01,
-                ParallelCorpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(Task.FromResult<IList<Pretranslation>>([]));
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.Zero(actual.Length);
-        await env
-            .TranslationEnginesClient.Received()
-            .GetAllPretranslationsAsync(TranslationEngine01, ParallelCorpus01, textId, CancellationToken.None);
-    }
-
-    [Test]
-    public async Task GetPreTranslationsAsync_ReturnsEmptyArrayIfNoPreTranslations_Text()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
-        const int bookNum = 40;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum, chapterNum);
-        env.TranslationEnginesClient.GetAllPretranslationsAsync(
-                TranslationEngine01,
-                ParallelCorpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(Task.FromResult<IList<Pretranslation>>([]));
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.Zero(actual.Length);
-        await env
-            .TranslationEnginesClient.Received()
-            .GetAllPretranslationsAsync(TranslationEngine01, ParallelCorpus01, textId, CancellationToken.None);
-    }
-
-    [Test]
-    public async Task GetPreTranslationsAsync_ReturnsUsablePreTranslations_Paratext()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
-        const int bookNum = 40;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum);
-        env.TranslationEnginesClient.GetAllPretranslationsAsync(
-                TranslationEngine01,
-                ParallelCorpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(
-                Task.FromResult<IList<Pretranslation>>([
-                    new Pretranslation { TextId = "40_1", Translation = "Matthew" },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["MAT 1:1"],
-                        Translation = "The book of the birth of Jesus Christ , the son of David , the son of Abraham .",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["MAT 1:2/0:q1"],
-                        Translation = "Abraham was the father of Isaac ,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["MAT 1:2/1:q2"],
-                        Translation = "Isaac was the father of James ,",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["MAT 1:2/2:q3"],
-                        Translation = "and James was the father of Jude and his brethren .",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["MAT 2:1"],
-                        Translation = "This will not be returned - Serval returns all of the book's pre-translations",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "MAT",
-                        TargetRefs = ["invalid_ref"],
-                        Translation = "This will not be returned as it has an invalid ref",
-                    },
-                ])
-            );
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.AreEqual(2, actual.Length);
-        Assert.AreEqual("verse_1_1", actual.First().Reference);
-        Assert.AreEqual(
-            "The book of the birth of Jesus Christ, the son of David, the son of Abraham. ",
-            actual.First().Translation
-        );
-        Assert.AreEqual("verse_1_2", actual.Last().Reference);
-        Assert.AreEqual(
-            "Abraham was the father of Isaac, Isaac was the father of James, and James was the father of Jude and his brethren. ",
-            actual.Last().Translation
-        );
-    }
-
-    [Test]
-    public async Task GetPreTranslationsAsync_ReturnsUsablePreTranslations_Text()
-    {
-        // Set up test environment
-        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
-        const int bookNum = 40;
-        const int chapterNum = 1;
-        string textId = PreTranslationService.GetTextId(bookNum, chapterNum);
-        env.TranslationEnginesClient.GetAllPretranslationsAsync(
-                TranslationEngine01,
-                ParallelCorpus01,
-                textId,
-                CancellationToken.None
-            )
-            .Returns(
-                Task.FromResult<IList<Pretranslation>>([
-                    new Pretranslation { TextId = "40_1", Translation = "Matthew" },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["40_1:verse_001_001"],
-                        Translation = "The book of the birth of Jesus Christ , the son of David , the son of Abraham .",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["40_1:verse_001_002"],
-                        Translation =
-                            "Abraham was the father of Isaac , Isaac was the father of James , and James was the father of Jude and his brethren .",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["invalid_ref"],
-                        Translation = "This ref does not have a colon, so is invalid and will not be returned",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["41_1:verse_001_002"],
-                        Translation = "This ref is for the wrong book, so will not be returned",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["40_1:verse_001"],
-                        Translation = "This ref has only a chapter number, so will not be returned",
-                    },
-                    new Pretranslation
-                    {
-                        TextId = "40_1",
-                        TargetRefs = ["40_1:verse_001:001"],
-                        Translation = "This ref has too many colons, so will not be returned",
-                    },
-                ])
-            );
-
-        // SUT
-        PreTranslation[] actual = await env.Service.GetPreTranslationsAsync(
-            Project01,
-            bookNum,
-            chapterNum,
-            CancellationToken.None
-        );
-        Assert.AreEqual(2, actual.Length);
-        Assert.AreEqual("verse_1_1", actual.First().Reference);
-        Assert.AreEqual(
-            "The book of the birth of Jesus Christ, the son of David, the son of Abraham. ",
-            actual.First().Translation
-        );
-        Assert.AreEqual("verse_1_2", actual.Last().Reference);
-        Assert.AreEqual(
-            "Abraham was the father of Isaac, Isaac was the father of James, and James was the father of Jude and his brethren. ",
-            actual.Last().Translation
-        );
-    }
-
-    [Test]
     [Obsolete("Uses legacy corpus")]
     public async Task GetPreTranslationUsfmAsync_LegacyCorpus()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockLegacyPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockLegacyPreTranslationParameters = true });
         env.TranslationEnginesClient.GetCorpusPretranslatedUsfmAsync(
                 id: Arg.Any<string>(),
                 corpusId: Arg.Any<string>(),
@@ -491,9 +152,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_ReturnsEntireBook()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         string usfm = await env.Service.GetPreTranslationUsfmAsync(
@@ -510,9 +169,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_ReturnsChapterOneWithIntroductoryMaterial()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         string usfm = await env.Service.GetPreTranslationUsfmAsync(
@@ -529,9 +186,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_ReturnsSpecificChapter()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         string usfm = await env.Service.GetPreTranslationUsfmAsync(
@@ -548,9 +203,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_ParagraphFormatSpecified()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         await env.Service.GetPreTranslationUsfmAsync(
@@ -626,9 +279,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_QuoteFormatSpecified()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         await env.Service.GetPreTranslationUsfmAsync(
@@ -681,9 +332,7 @@ public class PreTranslationServiceTests
     public async Task GetPreTranslationUsfmAsync_ReturnsEmptyStringForMissingChapter()
     {
         // Set up test environment
-        var env = new TestEnvironment(
-            new TestEnvironmentOptions { MockPreTranslationParameters = true, UseParatextZipFile = true }
-        );
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
 
         // SUT
         string usfm = await env.Service.GetPreTranslationUsfmAsync(
@@ -696,11 +345,41 @@ public class PreTranslationServiceTests
         Assert.IsEmpty(usfm);
     }
 
+    [Test]
+    public async Task GetVerseConfidencesAsync_LegacyCorpus()
+    {
+        // Set up test environment
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockLegacyPreTranslationParameters = true });
+
+        // SUT
+        IEnumerable<VerseConfidence> actual = await env.Service.GetVerseConfidencesAsync(
+            Project01,
+            CancellationToken.None
+        );
+        Assert.IsEmpty(actual);
+    }
+
+    [Test]
+    public async Task GetVerseConfidencesAsync_Success()
+    {
+        // Set up test environment
+        var env = new TestEnvironment(new TestEnvironmentOptions { MockPreTranslationParameters = true });
+
+        // SUT
+        List<VerseConfidence> actual =
+        [
+            .. await env.Service.GetVerseConfidencesAsync(Project01, CancellationToken.None),
+        ];
+        Assert.That(actual, Has.Count.EqualTo(3));
+        Assert.That(actual[0], Is.EqualTo(new VerseConfidence(40, 1, "1", 0.2)).UsingPropertiesComparer());
+        Assert.That(actual[1], Is.EqualTo(new VerseConfidence(40, 1, "2", 0.4)).UsingPropertiesComparer());
+        Assert.That(actual[2], Is.EqualTo(new VerseConfidence(40, 1, "3", 0.7)).UsingPropertiesComparer());
+    }
+
     private class TestEnvironmentOptions
     {
         public bool MockLegacyPreTranslationParameters { get; init; }
         public bool MockPreTranslationParameters { get; init; }
-        public bool UseParatextZipFile { get; init; }
     }
 
     private class TestEnvironment
@@ -729,17 +408,72 @@ public class PreTranslationServiceTests
                     cancellationToken: CancellationToken.None
                 )
                 .Returns(MatthewBookUsfm);
+            TranslationEnginesClient
+                .GetAllPretranslationConfidencesAsync(
+                    id: Arg.Any<string>(),
+                    parallelCorpusId: Arg.Any<string>(),
+                    cancellationToken: CancellationToken.None
+                )
+                .Returns(
+                    Task.FromResult<IList<PretranslationConfidence>>([
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value with no references
+                            SourceRefs = [],
+                            TargetRefs = [],
+                            Confidence = 0.1,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value from a build of Serval before 1.18.0
+                            SourceRefs = [],
+                            TargetRefs = ["MAT 1:1"],
+                            Confidence = 0.2,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value with an invalid references
+                            SourceRefs = ["invalid_reference"],
+                            TargetRefs = ["invalid_reference"],
+                            Confidence = 0.3,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value from a segment
+                            SourceRefs = ["MAT 1:2/1:p"],
+                            TargetRefs = ["MAT 1:2/1:p"],
+                            Confidence = 0.4,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value from a segment that will be overridden by the verse
+                            SourceRefs = ["MAT 1:3/2:p"],
+                            TargetRefs = ["MAT 1:3/2:p"],
+                            Confidence = 0.5,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value from another  segment that will be overridden by the verse
+                            SourceRefs = ["MAT 1:3/3:p"],
+                            TargetRefs = ["MAT 1:3/3:p"],
+                            Confidence = 0.6,
+                        },
+                        new PretranslationConfidence
+                        {
+                            // A pre-translation confidence value for a verse
+                            SourceRefs = ["MAT 1:3"],
+                            TargetRefs = ["MAT 1:3"],
+                            Confidence = 0.7,
+                        },
+                    ])
+                );
             Service = Substitute.ForPartsOf<PreTranslationService>(ProjectSecrets, TranslationEnginesClient);
             if (options.MockLegacyPreTranslationParameters)
             {
                 Service
                     .Configure()
                     .GetPreTranslationParametersAsync(Project01)
-                    .Returns(
-                        Task.FromResult<(string, string, string, bool)>(
-                            (TranslationEngine01, Corpus01, null, options.UseParatextZipFile)
-                        )
-                    );
+                    .Returns(Task.FromResult<(string, string?, string?)>((TranslationEngine01, Corpus01, null)));
             }
             else if (options.MockPreTranslationParameters)
             {
@@ -747,9 +481,7 @@ public class PreTranslationServiceTests
                     .Configure()
                     .GetPreTranslationParametersAsync(Project01)
                     .Returns(
-                        Task.FromResult<(string, string, string, bool)>(
-                            (TranslationEngine01, null, ParallelCorpus01, options.UseParatextZipFile)
-                        )
+                        Task.FromResult<(string, string?, string?)>((TranslationEngine01, null, ParallelCorpus01))
                     );
             }
         }

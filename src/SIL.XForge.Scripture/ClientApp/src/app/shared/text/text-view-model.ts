@@ -143,8 +143,8 @@ export class TextViewModel implements OnDestroy, LynxTextModelConverter {
   private readonly _segments: Map<string, Range> = new Map<string, Range>();
   private readonly segments$ = new BehaviorSubject<ReadonlyMap<string, Range>>(this._segments);
 
-  private readonly _embedPositionsChanged$ = new Subject<void>();
-  readonly embedPositionsChanged$ = this._embedPositionsChanged$.asObservable();
+  private readonly _numberEmbedsChanged$ = new Subject<void>();
+  readonly numberEmbedsChanged$ = this._numberEmbedsChanged$.asObservable();
 
   get segments(): IterableIterator<[string, Range]> {
     return this._segments.entries();
@@ -258,7 +258,12 @@ export class TextViewModel implements OnDestroy, LynxTextModelConverter {
       const updateDelta = this.updateSegments(editor, isOnline);
       if (updateDelta.ops != null && updateDelta.ops.length > 0) {
         // Clean up blanks in quill editor. This may result in re-entering the update() method.
-        editor.updateContents(updateDelta, source);
+        // We force the source to be user for blank ops so that any created when coming online are sent to ShareDB.
+        // (Blank ops created by user deletion of text already have the source of 'user'.)
+        const hasBlank = updateDelta.ops.some(
+          op => op.insert != null && typeof op.insert === 'object' && op.insert.blank === true
+        );
+        editor.updateContents(updateDelta, hasBlank ? 'user' : source);
       }
 
       const removeDuplicateDelta: Delta = this.fixDeltaForDuplicateEmbeds();
@@ -658,6 +663,7 @@ export class TextViewModel implements OnDestroy, LynxTextModelConverter {
     let fixDelta = new Delta();
     let fixOffset = 0;
     const delta = editor.getContents();
+    const prevEmbedCount: number = this._embeddedElements.size;
     this._segments.clear();
     this._embeddedElements.clear();
     if (delta.ops == null) {
@@ -785,7 +791,9 @@ export class TextViewModel implements OnDestroy, LynxTextModelConverter {
     }
 
     this.segments$.next(this._segments);
-    this._embedPositionsChanged$.next();
+    if (this._embeddedElements.size !== prevEmbedCount) {
+      this._numberEmbedsChanged$.next();
+    }
 
     return convertDelta.compose(fixDelta).chop();
   }

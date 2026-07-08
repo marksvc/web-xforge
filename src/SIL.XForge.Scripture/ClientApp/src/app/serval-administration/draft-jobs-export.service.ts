@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { saveAs } from 'file-saver';
 import Papa from 'papaparse';
+import { BaseExportService } from './base-export-service';
 import { NormalizedDateRange } from './date-range-picker.component';
 import { encodeRsv } from './rsv';
 
@@ -35,7 +36,7 @@ export interface SpreadsheetRow {
 @Injectable({
   providedIn: 'root'
 })
-export class DraftJobsExportService {
+export class DraftJobsExportService extends BaseExportService {
   /**
    * Export the draft jobs data to a CSV file.
    */
@@ -46,11 +47,38 @@ export class DraftJobsExportService {
     maxDuration: number,
     filenamePrefix: string
   ): void {
-    const spreadsheetRows = this.addStatistics(rows, meanDuration, maxDuration);
-    const csv: string = Papa.unparse(spreadsheetRows);
-    const filename: string = this.getExportFilename(dateRangeForFilename, 'csv', filenamePrefix);
-    const blob: Blob = new Blob([csv], { type: 'text/csv' });
-    saveAs(blob, filename);
+    this.exportSeparatedValues(
+      rows,
+      dateRangeForFilename,
+      meanDuration,
+      maxDuration,
+      filenamePrefix,
+      'csv',
+      ',',
+      'text/csv'
+    );
+  }
+
+  /**
+   * Export the draft jobs data to a TSV file.
+   */
+  exportTsv(
+    rows: SpreadsheetRow[],
+    dateRangeForFilename: NormalizedDateRange,
+    meanDuration: number,
+    maxDuration: number,
+    filenamePrefix: string
+  ): void {
+    this.exportSeparatedValues(
+      rows,
+      dateRangeForFilename,
+      meanDuration,
+      maxDuration,
+      filenamePrefix,
+      'tsv',
+      '\t',
+      'text/tab-separated-values'
+    );
   }
 
   /**
@@ -148,28 +176,26 @@ export class DraftJobsExportService {
   }
 
   /**
-   * Returns export filename using current date range, formatted as {prefix}_YYYY-MM-DD_YYYY-MM-DD.{ext}
-   */
-  private getExportFilename(dateRange: NormalizedDateRange, ext: string, filenamePrefix: string): string {
-    const startStr = this.formatDateForExport(dateRange.start);
-    const endStr = this.formatDateForExport(dateRange.end);
-    return `${filenamePrefix}_${startStr}_${endStr}.${ext}`;
-  }
-
-  /**
-   * Formats a Date as YYYY-MM-DD (no time)
-   */
-  private formatDateForExport(date: Date): string {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  /**
    * Converts milliseconds to minutes
    */
   private msToMinutes(milliseconds: number): number {
     return milliseconds / 1000 / 60;
+  }
+
+  private exportSeparatedValues(
+    rows: SpreadsheetRow[],
+    dateRangeForFilename: NormalizedDateRange,
+    meanDuration: number,
+    maxDuration: number,
+    filenamePrefix: string,
+    extension: string,
+    delimiter: string,
+    mimeType: string
+  ): void {
+    const spreadsheetRows = this.addStatistics(rows, meanDuration, maxDuration);
+    const separatedValues: string = Papa.unparse(spreadsheetRows, { delimiter: delimiter });
+    const filename: string = this.getExportFilename(dateRangeForFilename, extension, filenamePrefix);
+    const blob: Blob = new Blob([separatedValues], { type: mimeType });
+    saveAs(blob, filename);
   }
 }

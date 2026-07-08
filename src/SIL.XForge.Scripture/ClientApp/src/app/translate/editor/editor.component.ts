@@ -41,7 +41,7 @@ import { isEqual } from 'lodash-es';
 import Quill, { Bounds, Delta, Range } from 'quill';
 import { Operation } from 'realtime-server/lib/esm/common/models/project-rights';
 import { User } from 'realtime-server/lib/esm/common/models/user';
-import { EditorTabGroupType } from 'realtime-server/lib/esm/scriptureforge/models/editor-tab';
+import { EditorTabGroupType, editorTabGroupTypes } from 'realtime-server/lib/esm/scriptureforge/models/editor-tab';
 import { EditorTabPersistData } from 'realtime-server/lib/esm/scriptureforge/models/editor-tab-persist-data';
 import { Note } from 'realtime-server/lib/esm/scriptureforge/models/note';
 import { BIBLICAL_TERM_TAG_ICON, NoteTag } from 'realtime-server/lib/esm/scriptureforge/models/note-tag';
@@ -98,6 +98,7 @@ import { FontService } from 'xforge-common/font.service';
 import { I18nService } from 'xforge-common/i18n.service';
 import { Breakpoint, MediaBreakpointService } from 'xforge-common/media-breakpoints/media-breakpoint.service';
 import { LocaleDirection } from 'xforge-common/models/i18n-locale';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { RealtimeQuery } from 'xforge-common/models/realtime-query';
 import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
@@ -127,6 +128,7 @@ import { CopyrightBannerComponent } from '../../shared/copyright-banner/copyrigh
 import { NoticeComponent } from '../../shared/notice/notice.component';
 import { expectedBookChapters } from '../../shared/progress-service/progress.service';
 import {
+  FlatTabInfo,
   TabAddRequestService,
   TabFactoryService,
   TabGroup,
@@ -164,6 +166,7 @@ import {
 import { BiblicalTermsComponent } from '../biblical-terms/biblical-terms.component';
 import { DraftGenerationService } from '../draft-generation/draft-generation.service';
 import { DraftOptionsService } from '../draft-generation/draft-options.service';
+import { SmtRetirementNoticeComponent } from '../smt-retirement-notice/smt-retirement-notice.component';
 import { TrainingProgressComponent } from '../training-progress/training-progress.component';
 import { EditorDraftComponent } from './editor-draft/editor-draft.component';
 import { EditorHistoryComponent } from './editor-history/editor-history.component';
@@ -275,7 +278,8 @@ const UNSUPPORTED_LANGUAGE_CODES = [
     LynxInsightsPanelComponent,
     SuggestionsComponent,
     TextDocIdPipe,
-    TrainingProgressComponent
+    TrainingProgressComponent,
+    SmtRetirementNoticeComponent
   ]
 })
 export class EditorComponent extends DataLoadingComponent implements OnDestroy, OnInit, AfterViewInit {
@@ -293,6 +297,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
   draftTimestamp?: Date;
   lynxInsightsEnabled = false;
   lynxAutoCorrectionsEnabled = false;
+  readonly issueEmail = environment.issueEmail;
 
   @ViewChild('source') source?: TextComponent;
   @ViewChild('fabButton', { read: ElementRef }) insertNoteFab?: ElementRef<HTMLElement>;
@@ -335,6 +340,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
   private selectionClickSubs: Subscription[] = [];
   private noteThreadQuery?: RealtimeQuery<NoteThreadDoc>;
   private toggleNoteThreadVerseRefs$: BehaviorSubject<void> = new BehaviorSubject<void>(undefined);
+  private initializeLynxStateSub?: Subscription;
   private targetEditorLoaded$: Subject<void> = new Subject<void>();
   private syncScrollRequested$: Subject<void> = new Subject<void>();
   private toggleNoteThreadSub?: Subscription;
@@ -343,6 +349,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
   private resizeObserver?: ResizeObserver;
   private scrollSubscription?: Subscription;
   private tabStateInitialized$ = new BehaviorSubject<boolean>(false);
+  private visibleTabGroups: EditorTabGroupType[] = editorTabGroupTypes.slice();
   private readonly fabDiameter = 40;
   readonly fabVerticalCushion = 5;
 
@@ -487,12 +494,12 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
     return SF_DEFAULT_TRANSLATE_SHARE_ROLE;
   }
 
-  get showSource(): boolean {
-    return this.hasSource && this.hasSourceViewRight;
-  }
-
-  get showPersistedTabsOnSource(): boolean {
-    return this.tabState.getTabGroup('source')?.tabs.some(tab => tab.persist) ?? false;
+  get showSourceTab(): boolean {
+    return (
+      (this.hasSource && this.hasSourceViewRight) ||
+      this.isParatextUserRole ||
+      (this.tabState.getTabGroup('source')?.tabs.some(tab => tab.persist) ?? false)
+    );
   }
 
   get hasEditRight(): boolean {
@@ -597,7 +604,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
   }
 
   get issueEmailLink(): string {
-    return getLinkHTML(environment.issueEmail, issuesEmailTemplate());
+    return getLinkHTML(this.issueEmail, issuesEmailTemplate());
   }
 
   get writingSystemWarningMessage(): string {
@@ -778,11 +785,18 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
 
         const prevProjectId = this.projectDoc == null ? '' : this.projectDoc.id;
         if (projectId !== prevProjectId) {
-          this.projectDoc = await this.projectService.getProfile(projectId);
+          this.projectDoc = await this.projectService.getProfile(
+            projectId,
+            new DocSubscription('EditorComponent', this.destroyRef)
+          );
 
           const userRole: string | undefined = this.userRole;
           if (userRole != null) {
-            const projectDoc: SFProjectDoc | undefined = await this.projectService.tryGetForRole(projectId, userRole);
+            const projectDoc: SFProjectDoc | undefined = await this.projectService.tryGetForRole(
+              projectId,
+              userRole,
+              new DocSubscription('EditorComponent', this.destroyRef)
+            );
             if (projectDoc?.data?.paratextUsers != null) {
               this.paratextUsers = projectDoc.data.paratextUsers;
             }
@@ -791,13 +805,13 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
           this.isParatextUserRole = isParatextRole(this.userRole);
           this.projectUserConfigDoc = await this.projectService.getUserConfig(
             projectId,
-            this.userService.currentUserId
+            this.userService.currentUserId,
+            new DocSubscription('EditorComponent', this.destroyRef)
           );
 
           this.sourceProjectDoc = await this.getSourceProjectDoc();
-          if (this.projectUserConfigChangesSub != null) {
-            this.projectUserConfigChangesSub.unsubscribe();
-          }
+          this.projectUserConfigChangesSub?.unsubscribe();
+
           this.projectUserConfigChangesSub = this.projectUserConfigDoc.remoteChanges$.subscribe(async () => {
             if (this.projectUserConfigDoc?.data != null) {
               // Reload config if the checksum has been reset on the server
@@ -837,10 +851,8 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
 
         if (this.projectDoc.id !== prevProjectId) {
           this.setupTranslationEngine();
-          if (this.projectDataChangesSub != null) {
-            this.projectDataChangesSub.unsubscribe();
-          }
-          this.projectDataChangesSub = this.projectDoc.remoteChanges$.subscribe(() => {
+          this.projectDataChangesSub?.unsubscribe();
+          this.projectDataChangesSub = this.projectDoc.remoteChanges$.subscribe(async () => {
             let sourceId: TextDocId | undefined;
             if (this.hasSource && this.chapter != null) {
               sourceId = new TextDocId(
@@ -861,6 +873,8 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
             if (this.translationEngine == null || !this.translationSuggestionsProjectEnabled || !this.hasEditRight) {
               this.setupTranslationEngine();
             }
+
+            await this.addRemoveSourceTabAsync(this.projectDoc!);
           });
 
           if (this.metricsSession != null) {
@@ -922,10 +936,14 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
     ])
       .pipe(quietTakeUntilDestroyed(this.destroyRef))
       .subscribe(([breakpointState]) => {
-        if (breakpointState.matches && this.showSource) {
+        if (breakpointState.matches) {
+          this.visibleTabGroups = ['target'];
           this.tabState.consolidateTabGroups('target');
         } else {
-          this.tabState.deconsolidateTabGroups();
+          this.visibleTabGroups = editorTabGroupTypes.slice();
+          if (this.tabState.deconsolidateTabGroups()) {
+            this.addBlankTab();
+          }
         }
       });
   }
@@ -934,6 +952,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
     this.projectUserConfigChangesSub?.unsubscribe();
     this.trainingSub?.unsubscribe();
     this.projectDataChangesSub?.unsubscribe();
+    this.initializeLynxStateSub?.unsubscribe();
     this.metricsSession?.dispose();
     this.onTargetDeleteSub?.unsubscribe();
     this.bottomSheet?.dismiss();
@@ -1315,7 +1334,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
 
   /**
    * Initializes the tab state from persisted tabs plus non-persisted tabs (source and target projects),
-   * then listens for tab state changes to update the persisted tabs.
+   * then listens for tab state changes to update the persisted tabs or add the blank tab.
    * Returns an observable that can be piped from projectDoc changes, allowing a single call to `subscribe`,
    * avoiding potential NG0911 error 'View has already been destroyed'.
    */
@@ -1329,7 +1348,10 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
           persistedTabs.map(async tabData => {
             let projectDoc: SFProjectProfileDoc | undefined = undefined;
             if (tabData.projectId != null) {
-              projectDoc = await this.projectService.getProfile(tabData.projectId);
+              projectDoc = await this.projectService.getProfile(
+                tabData.projectId,
+                new DocSubscription('EditorComponent', this.destroyRef)
+              );
             }
 
             return {
@@ -1342,24 +1364,6 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
       tap(async (persistedTabs: (EditorTabPersistData & { projectDoc?: SFProjectProfileDoc })[]) => {
         const sourceTabGroup = new TabGroup<EditorTabGroupType, EditorTabInfo>('source');
         const targetTabGroup = new TabGroup<EditorTabGroupType, EditorTabInfo>('target');
-        const projectSource: TranslateSource | undefined = projectDoc.data?.translateConfig.source;
-        let canViewSource = false;
-        if (projectSource != null) {
-          canViewSource =
-            (await this.permissionsService.isUserOnProject(projectSource?.projectRef)) ||
-            (await this.permissionsService.userHasParatextRoleOnProject(projectDoc.id));
-        }
-
-        if (projectSource != null && canViewSource) {
-          sourceTabGroup.addTab(
-            this.editorTabFactory.createTab('project-source', {
-              projectId: projectSource.projectRef,
-              headerText$: of(projectSource.shortName),
-              tooltip: projectSource.name
-            })
-          );
-        }
-
         targetTabGroup.addTab(
           this.editorTabFactory.createTab('project-target', {
             projectId: projectDoc.id,
@@ -1367,6 +1371,8 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
             tooltip: projectDoc?.data?.name
           })
         );
+
+        await this.addRemoveSourceTabAsync(projectDoc, sourceTabGroup);
 
         for (const tabData of persistedTabs) {
           // Do not display the Biblical Terms tab if the user has lost permission
@@ -1391,7 +1397,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
             tooltip: tabData.projectDoc?.data?.name
           });
 
-          if (tabData.groupId === 'source' && canViewSource) {
+          if (tabData.groupId === 'source') {
             sourceTabGroup.addTab(tab, tabData.isSelected);
           } else {
             targetTabGroup.addTab(tab, tabData.isSelected);
@@ -1428,6 +1434,11 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
           }
         });
 
+        // Handle the showing/hiding of the blank tab
+        setTimeout(() => {
+          this.addBlankTab(tabs);
+        }, 0);
+
         return tabsToPersist;
       }),
       tap((tabs: EditorTabPersistData[]) => {
@@ -1437,6 +1448,56 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
 
     // Combine so both observables are triggered with single subscription
     return merge(storeToState$, stateToStore$);
+  }
+
+  private addBlankTab(tabs: FlatTabInfo<EditorTabGroupType, EditorTabInfo>[] | undefined = undefined): void {
+    for (const groupId of this.visibleTabGroups) {
+      // For each tab group (i.e. source and target)
+      const blankTab = this.tabState.getFirstTabOfTypeIndex('blank-tab', groupId);
+      const groupTabs: EditorTabInfo[] =
+        tabs == null
+          ? (this.tabState.getTabGroup(groupId)?.tabs ?? []).slice()
+          : tabs.filter(t => t.groupId === groupId);
+      if (groupTabs.length === 0 && blankTab == null) {
+        // Add the blank tab, if there are no in tabs the tab group
+        this.tabState.addTab(groupId, this.editorTabFactory.createTab('blank-tab'));
+      } else if (groupTabs.length > 1 && blankTab != null) {
+        // Remove the blank tab if the tab group has a non-blank tab
+        this.tabState.removeTab(groupId, blankTab.index);
+      }
+    }
+  }
+
+  private async addRemoveSourceTabAsync(
+    projectDoc: SFProjectProfileDoc,
+    sourceTabGroup?: TabGroup<EditorTabGroupType, EditorTabInfo>
+  ): Promise<void> {
+    const projectSource: TranslateSource | undefined = projectDoc.data?.translateConfig.source;
+    let canViewSource = false;
+    if (projectSource != null) {
+      canViewSource =
+        (await this.permissionsService.isUserOnProject(projectSource?.projectRef)) ||
+        (await this.permissionsService.userHasParatextRoleOnProject(projectDoc.id));
+    }
+
+    const existingSourceTab: { groupId: EditorTabGroupType; index: number } | undefined =
+      this.tabState.getFirstTabOfTypeIndex('project-source');
+    if (projectSource != null && canViewSource) {
+      if (sourceTabGroup != null || existingSourceTab == null) {
+        const tab = this.editorTabFactory.createTab('project-source', {
+          projectId: projectSource.projectRef,
+          headerText$: of(projectSource.shortName),
+          tooltip: projectSource.name
+        });
+        if (sourceTabGroup != null) {
+          sourceTabGroup?.addTab(tab);
+        } else if (existingSourceTab == null) {
+          this.tabState.addTab('source', tab);
+        }
+      }
+    } else if (existingSourceTab != null) {
+      this.tabState.removeTab('source', existingSourceTab.index);
+    }
   }
 
   private async saveNote(params: SaveNoteParameters): Promise<void> {
@@ -1484,10 +1545,15 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
         status: NoteStatus.Todo,
         publishedToSF: true
       };
-      await this.projectService.createNoteThread(this.projectId, noteThread);
+      await this.projectService.createNoteThread(
+        this.projectId,
+        noteThread,
+        new DocSubscription('EditorComponent', this.destroyRef)
+      );
     } else {
       const threadDoc: NoteThreadDoc = await this.projectService.getNoteThread(
-        getNoteThreadDocId(this.projectId, params.threadDataId)
+        getNoteThreadDocId(this.projectId, params.threadDataId),
+        new DocSubscription('EditorComponent', this.destroyRef)
       );
       const noteIndex: number = threadDoc.data!.notes.findIndex(n => n.dataId === params.dataId);
       if (noteIndex >= 0) {
@@ -1546,13 +1612,10 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
       this.draftOptionsService.areFormattingOptionsAvailableButUnselected(draftBuild);
 
     if (draftShouldBeVisible && canViewDrafts && draftBuild != null && !isBlockedByFormattingOptions) {
-      // URL may indicate to select the 'draft' tab (such as when coming from generate draft page)
-      const groupIdToAddTo: EditorTabGroupType = this.showSource ? 'source' : 'target';
-
-      // Add to 'source' (or 'target' if showSource is false) tab group if no existing draft tab
+      // Add to 'source' tab group if no existing draft tab
       if (existingDraftTab == null) {
         this.tabState.addTab(
-          groupIdToAddTo,
+          'source',
           this.editorTabFactory.createTab('draft', {
             tooltip: `Draft - ${this.editorHistoryService.formatTimestamp(
               draftBuild?.additionalInfo?.dateFinished,
@@ -1567,7 +1630,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
         // Remove 'draft-active' and 'draft-timestamp' query string from url when another tab from group is selected
         this.tabState.tabs$
           .pipe(
-            filter(tabs => tabs.some(tab => tab.groupId === groupIdToAddTo && tab.type !== 'draft' && tab.isSelected)),
+            filter(tabs => tabs.some(tab => tab.groupId === 'source' && tab.type !== 'draft' && tab.isSelected)),
             take(1)
           )
           .subscribe(() => {
@@ -1594,8 +1657,7 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
       this.projectDoc?.data?.biblicalTermsConfig?.biblicalTermsEnabled === true &&
       this.projectUserConfigDoc?.data?.biblicalTermsEnabled === true
     ) {
-      const groupIdToAddTo: EditorTabGroupType = this.showSource ? 'source' : 'target';
-      this.tabState.addTab(groupIdToAddTo, this.editorTabFactory.createTab('biblical-terms'), false);
+      this.tabState.addTab('source', this.editorTabFactory.createTab('biblical-terms'), false);
       await this.projectUserConfigDoc?.submitJson0Op(op => op.unset(p => p.biblicalTermsEnabled));
     }
   }
@@ -1793,7 +1855,10 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
 
     this.target.id = targetId;
     this.setSegment();
-    const textDoc = await this.projectService.getText(targetId);
+    const textDoc = await this.projectService.getText(
+      targetId,
+      new DocSubscription('EditorComponent', this.destroyRef)
+    );
 
     if (this.onTargetDeleteSub != null) {
       this.onTargetDeleteSub.unsubscribe();
@@ -2048,7 +2113,10 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
     // Only get the project doc if the user is on the project to avoid an error.
     if (this.sourceProjectId == null) return undefined;
     if (this.currentUser?.sites[environment.siteId].projects.includes(this.sourceProjectId) !== true) return undefined;
-    return await this.projectService.getProfile(this.sourceProjectId);
+    return await this.projectService.getProfile(
+      this.sourceProjectId,
+      new DocSubscription('EditorComponent', this.destroyRef)
+    );
   }
 
   private async loadNoteThreadDocs(sfProjectId: string, bookNum: number, chapterNum: number): Promise<void> {
@@ -2668,7 +2736,8 @@ export class EditorComponent extends DataLoadingComponent implements OnDestroy, 
    * Subscribes to project- and user-level lynx config changes and updates lynx feature states accordingly.
    */
   private initLynxFeatureStates(projectUserConfigDoc: SFProjectUserConfigDoc | undefined): void {
-    combineLatest([
+    this.initializeLynxStateSub?.unsubscribe();
+    this.initializeLynxStateSub = combineLatest([
       this.canEdit$.pipe(map(canEdit => canEdit ?? false)),
       this.activatedProject.changes$.pipe(map(projectDoc => projectDoc?.data?.lynxConfig)),
       projectUserConfigDoc?.changes$.pipe(

@@ -39,7 +39,8 @@
     "appearance": "Apparence",
     "appearance_device": "Appareil",
     "appearance_dark": "Sombre",
-    "appearance_light": "Lumière"
+    "appearance_light": "Lumière",
+    "experimental_features": "Fonctionnalités expérimentales"
   },
   "attach_audio": {
     "tooltip_record": "Enregistrer l'audio",
@@ -343,6 +344,10 @@
     "out_of_space": "Une erreur s'est produite parce que votre appareil n'a plus d’espace de stockage.",
     "unknown_error": "Erreur inconnue"
   },
+  "experimental_features_dialog": {
+    "title": "Fonctionnalités expérimentales",
+    "description": "Ces fonctionnalités expérimentales peuvent être activées ou désactivées et ne s'appliquent qu'à votre compte. Pour le moment, la déconnexion et le retour en arrière les réinitialiseront. Si vous les essayez, veuillez nous laisser vos commentaires afin que nous puissions les améliorer."
+  },
   "file_service": {
     "failed_to_save": "Impossible d'enregistrer vos modifications. Veuillez vérifier que vous disposez des 500 Mo d'espace libre recommandé sur votre appareil.",
     "i_understand": "Je comprends",
@@ -455,9 +460,9 @@
     "change": "modifier",
     "copy_link": "Copier le lien",
     "days_seven": "7 jours",
-    "days_fourteen": "14 days",
+    "days_fourteen": "14 jours",
     "days_thirty": "30 jours",
-    "days_ninety": "90 days",
+    "days_ninety": "90 jours",
     "days_threesixtyfive": "1 année",
     "error_language": "Veuillez sélectionner une langue",
     "expiration_description": "Changer la durée de vie du lien",
@@ -486,12 +491,12 @@
   },
   "text": {
     "book_is_empty": "Ce livre est vide. Ajoutez des chapitres dans Paratext.",
-    "chapter_does_not_exist": "This chapter does not exist in {{ projectName }}",
-    "error": "An error occurred while loading the text",
+    "chapter_does_not_exist": "Ce chapitre n'existe pas dans {{ projectName }}",
+    "error": "Une erreur s'est produite lors du chargement du texte",
     "loading": "Chargement...",
     "not_available_offline": "Ce texte n'est pas disponible hors connexion. Connectez-vous à Internet pour voir le texte.",
     "permission_denied": "Vous n'avez pas la permission d'écrire dans ce livre. Contactez l'administrateur du projet pour obtenir la permission.",
-    "this_book_does_not_exist": "{{ bookName }} does not exist in {{ projectName }}"
+    "this_book_does_not_exist": "{{ bookName }} n'existe pas dans {{ projectName }}"
   },
   "text_chooser_dialog": {
     "cancel": "Annuler",

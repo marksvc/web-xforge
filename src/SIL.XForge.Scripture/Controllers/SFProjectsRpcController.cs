@@ -362,7 +362,17 @@ public class SFProjectsRpcController(
     {
         try
         {
-            if (await projectService.InviteAsync(UserId, projectId, email, locale, role, httpRequestAccessor.SiteRoot))
+            if (
+                await projectService.InviteAsync(
+                    UserId,
+                    projectId,
+                    email,
+                    locale,
+                    role,
+                    httpRequestAccessor.SiteRoot,
+                    CancellationToken.None
+                )
+            )
                 return Ok();
             return Ok(AlreadyProjectMemberResponse);
         }
@@ -681,40 +691,6 @@ public class SFProjectsRpcController(
         }
     }
 
-    public async Task<IRpcMethodResult> DeleteTrainingData(string projectId, string ownerId, string dataId)
-    {
-        try
-        {
-            await trainingDataService.DeleteTrainingDataAsync(UserId, projectId, ownerId, dataId);
-            return Ok();
-        }
-        catch (ForbiddenException)
-        {
-            return ForbiddenError();
-        }
-        catch (DataNotFoundException dnfe)
-        {
-            return NotFoundError(dnfe.Message);
-        }
-        catch (FormatException fe)
-        {
-            return InvalidParamsError(fe.Message);
-        }
-        catch (Exception)
-        {
-            _exceptionHandler.RecordEndpointInfoForException(
-                new Dictionary<string, string>
-                {
-                    { "method", "DeleteTrainingData" },
-                    { "projectId", projectId },
-                    { "ownerId", ownerId },
-                    { "dataId", dataId },
-                }
-            );
-            throw;
-        }
-    }
-
     public async Task<IRpcMethodResult> MarkTrainingDataDeleted(string projectId, string dataId)
     {
         try
@@ -983,6 +959,50 @@ public class SFProjectsRpcController(
                     { "version", qualityEstimationConfig?.Version },
                     { "slope", qualityEstimationConfig?.Slope.ToString(CultureInfo.InvariantCulture) },
                     { "intercept", qualityEstimationConfig?.Intercept.ToString(CultureInfo.InvariantCulture) },
+                }
+            );
+            throw;
+        }
+    }
+
+    public async Task<IRpcMethodResult> SetDraftSources(
+        string projectId,
+        IEnumerable<string> draftingSourcesParatextIds,
+        IEnumerable<string> trainingSourcesParatextIds
+    )
+    {
+        try
+        {
+            await projectService.SetDraftSourcesAsync(
+                UserId,
+                SystemRoles,
+                projectId,
+                draftingSourcesParatextIds,
+                trainingSourcesParatextIds
+            );
+            return Ok();
+        }
+        catch (ForbiddenException)
+        {
+            return ForbiddenError();
+        }
+        catch (DataNotFoundException dnfe)
+        {
+            return NotFoundError(dnfe.Message);
+        }
+        catch (InvalidOperationException e)
+        {
+            return InvalidParamsError(e.Message);
+        }
+        catch (Exception)
+        {
+            _exceptionHandler.RecordEndpointInfoForException(
+                new Dictionary<string, string>
+                {
+                    { "method", "SetDraftSources" },
+                    { "projectId", projectId },
+                    { "draftingSourcesParatextIds", string.Join(',', draftingSourcesParatextIds) },
+                    { "trainingSourcesParatextIds", string.Join(',', trainingSourcesParatextIds) },
                 }
             );
             throw;

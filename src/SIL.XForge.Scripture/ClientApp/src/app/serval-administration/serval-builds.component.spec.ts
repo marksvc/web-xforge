@@ -1,11 +1,12 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, fakeAsync, flush, TestBed } from '@angular/core/testing';
 import { provideNoopAnimations } from '@angular/platform-browser/animations';
-import { BehaviorSubject } from 'rxjs';
-import { anything, instance, mock, when } from 'ts-mockito';
+import { ActivatedRoute, provideRouter } from '@angular/router';
+import { BehaviorSubject, firstValueFrom, Observable, skip, Subject, take } from 'rxjs';
+import { anything, mock, verify, when } from 'ts-mockito';
 import { DialogService } from 'xforge-common/dialog.service';
 import { I18nService } from 'xforge-common/i18n.service';
 import { MockConsole } from 'xforge-common/mock-console';
-import { UserProfileDoc } from 'xforge-common/models/user-profile-doc';
+import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { provideTestOnlineStatus } from 'xforge-common/test-online-status-providers';
@@ -13,28 +14,41 @@ import { TestOnlineStatusService } from 'xforge-common/test-online-status.servic
 import { provideTestRealtime } from 'xforge-common/test-realtime-providers';
 import { configureTestingModule, getTestTranslocoModule } from 'xforge-common/test-utils';
 import { UserService } from 'xforge-common/user.service';
+import { notNull } from '../../type-utils';
 import { SF_TYPE_REGISTRY } from '../core/models/sf-type-registry';
 import { BuildDto } from '../machine-api/build-dto';
 import { BuildStates } from '../machine-api/build-states';
+import { BuildConfidences } from '../translate/draft-generation/build-confidences/build-confidences';
 import { DraftGenerationService } from '../translate/draft-generation/draft-generation.service';
+import { BuildConfidencesExportService } from './build-confidences-export.service';
 import { NormalizedDateRange } from './date-range-picker.component';
 import { DraftJobsExportService, SpreadsheetRow } from './draft-jobs-export.service';
+import { ServalBuildProblemsDialog } from './serval-build-problems-dialog.component';
 import {
   buildProjectDisplayName,
+  BuildReportProblem,
   BuildReportTimeline,
   DraftGenerationBuildStatus,
   ProjectBooks,
   ServalBuildReportDto
 } from './serval-build-report';
 import { buildSummary, gapsBetweenBuildsMs } from './serval-builds-statistics';
-import { ServalBuildRow, ServalBuildsComponent, ServalBuildSummary } from './serval-builds.component';
+import {
+  BuildInputItem,
+  RequesterInfo,
+  ServalBuildRow,
+  ServalBuildsComponent,
+  ServalBuildSummary
+} from './serval-builds.component';
 
 const mockNoticeService = mock(NoticeService);
+const mockBuildConfidencesExportService = mock(BuildConfidencesExportService);
 const mockDraftGenerationService = mock(DraftGenerationService);
 const mockDialogService = mock(DialogService);
 const mockExportService = mock(DraftJobsExportService);
 const mockUserService = mock(UserService);
 const mockI18nService = mock(I18nService);
+const mockedActivatedRoute = mock(ActivatedRoute);
 const mockedConsole: MockConsole = MockConsole.install();
 
 describe('ServalBuildsComponent', () => {
@@ -43,43 +57,349 @@ describe('ServalBuildsComponent', () => {
     providers: [
       provideTestRealtime(SF_TYPE_REGISTRY),
       provideTestOnlineStatus(),
+      provideRouter([]),
       { provide: NoticeService, useMock: mockNoticeService },
       { provide: OnlineStatusService, useClass: TestOnlineStatusService },
+      { provide: BuildConfidencesExportService, useMock: mockBuildConfidencesExportService },
       { provide: DraftGenerationService, useMock: mockDraftGenerationService },
       { provide: DialogService, useMock: mockDialogService },
       { provide: DraftJobsExportService, useMock: mockExportService },
       { provide: UserService, useMock: mockUserService },
       { provide: I18nService, useMock: mockI18nService },
+      { provide: ActivatedRoute, useMock: mockedActivatedRoute },
       provideNoopAnimations()
     ]
   }));
 
   describe('include deleted toggle', () => {
-    it('excludes deleted projects when toggle is off', () => {
+    it('excludes deleted projects when toggle is off', fakeAsync(() => {
       const env = new TestEnvironment();
-      const activeRow = env.createRow(false, 1000);
-      const deletedRow = env.createRow(true, 3000);
+      const activeRow = env.createRow({});
+      const deletedRow = env.createRow({ projectId: null, projectDeleted: true });
       env.component['allRows'] = [activeRow, deletedRow];
 
       // SUT
       env.component['onIncludeDeletedChange'](false);
+      env.waitForRowUpdate();
 
       expect(env.component['rows'].length).toBe(1);
       expect(env.component['rows'][0].report.project?.sfProjectId).toBeDefined();
-    });
+    }));
 
-    it('includes deleted projects when toggle is on', () => {
+    it('includes deleted projects when toggle is on', fakeAsync(() => {
       const env = new TestEnvironment();
-      const activeRow = env.createRow(false, 1000);
-      const deletedRow = env.createRow(true, 3000);
+      const activeRow = env.createRow({});
+      const deletedRow = env.createRow({ projectId: null, projectDeleted: true });
       env.component['allRows'] = [activeRow, deletedRow];
 
       // SUT
       env.component['onIncludeDeletedChange'](true);
+      env.waitForRowUpdate();
 
       expect(env.component['rows'].length).toBe(2);
       expect(env.component['rows'][1].report.project?.sfProjectId).toBeUndefined();
-    });
+    }));
+  });
+
+  describe('search', () => {
+    it('filters rows by SF project ID', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-123' });
+      const otherRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-999' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('project-123');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by PT project ID', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ ptProjectId: 'PT-PROJ-XYZ' });
+      const otherRow: ServalBuildRow = env.createRow({ ptProjectId: 'PT-PROJ-OTHER' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('proj-xyz');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by Serval build ID', fakeAsync(() => {
+      // Suppose a user searches for a Serval build ID. It should match. And the matching
+      // for this and any other searchable fields is both case insensitive and partial,
+      // as a substring.
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ servalBuildId: 'SERVAL-BUILD-777' });
+      const otherRow: ServalBuildRow = env.createRow({ servalBuildId: 'SERVAL-BUILD-888' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('build-777');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by SF user ID', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ requesterId: 'user-alpha' });
+      const otherRow: ServalBuildRow = env.createRow({ requesterId: 'user-beta' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('user-alpha');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by draft generation request ID', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ draftGenerationRequestId: 'DRAFT-REQ-555' });
+      const otherRow: ServalBuildRow = env.createRow({ draftGenerationRequestId: 'DRAFT-REQ-111' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('req-555');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by requester display name', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const firstRow: ServalBuildRow = env.createRow({ requesterId: 'user-alpha' });
+      const secondRow: ServalBuildRow = env.createRow({ requesterId: 'user-beta' });
+      env.component['allRows'] = [firstRow, secondRow];
+      env.setRequesterData('user-alpha', {
+        displayName: 'Alpha Display User',
+        name: 'Alpha Name User',
+        email: 'alpha@example.com'
+      });
+      env.setRequesterData('user-beta', {
+        displayName: 'Beta Display User',
+        name: 'Beta Name User',
+        email: 'beta@example.com'
+      });
+
+      // SUT
+      env.component['searchControl'].setValue('alpha display');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([firstRow]);
+    }));
+
+    it('filters rows by requester name', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const firstRow: ServalBuildRow = env.createRow({ requesterId: 'user-alpha' });
+      const secondRow: ServalBuildRow = env.createRow({ requesterId: 'user-beta' });
+      env.component['allRows'] = [firstRow, secondRow];
+      env.setRequesterData('user-alpha', {
+        displayName: 'Alpha Display User',
+        name: 'Alpha Name User',
+        email: 'alpha@example.com'
+      });
+      env.setRequesterData('user-beta', {
+        displayName: 'Beta Display User',
+        name: 'Beta Name User',
+        email: 'beta@example.com'
+      });
+
+      // SUT
+      env.component['searchControl'].setValue('alpha name');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([firstRow]);
+    }));
+
+    it('filters rows by requester email address', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const firstRow: ServalBuildRow = env.createRow({ requesterId: 'user-alpha' });
+      const secondRow: ServalBuildRow = env.createRow({ requesterId: 'user-beta' });
+      env.component['allRows'] = [firstRow, secondRow];
+      env.setRequesterData('user-alpha', {
+        displayName: 'Alpha Display User',
+        name: 'Alpha Name User',
+        email: 'alpha@example.com'
+      });
+      env.setRequesterData('user-beta', {
+        displayName: 'Beta Display User',
+        name: 'Beta Name User',
+        email: 'beta@example.com'
+      });
+
+      // SUT
+      env.component['searchControl'].setValue('alpha@example.com');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([firstRow]);
+    }));
+
+    it('filters rows by project short name and project name', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({
+        projectShortName: 'ABC',
+        projectName: 'Alpha Build Project'
+      });
+      const otherRow: ServalBuildRow = env.createRow({
+        projectShortName: 'XYZ',
+        projectName: 'Other Build Project'
+      });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      env.component['searchControl'].setValue('abc');
+      env.waitForRowUpdate();
+      const rowsByShortName: ServalBuildRow[] = [...env.component['rows']];
+
+      env.component['searchControl'].setValue('alpha build project');
+      env.waitForRowUpdate();
+      const rowsByName: ServalBuildRow[] = [...env.component['rows']];
+
+      expect(rowsByShortName).toEqual([matchingRow]);
+      expect(rowsByName).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by training or translation reference project short/name', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingTrainingReference: ProjectBooks[] = [
+        {
+          sfProjectId: 'train-1',
+          projectDisplayName: 'TRN - Training Reference Project',
+          shortName: 'TRN',
+          projectName: 'Training Reference Project',
+          booksAndChapters: [{ bookId: 'GEN' }, { bookId: 'EXO' }]
+        }
+      ];
+      const matchingTranslationReference: ProjectBooks[] = [
+        {
+          sfProjectId: 'trans-1',
+          projectDisplayName: 'TLR - Translation Reference Project',
+          shortName: 'TLR',
+          projectName: 'Translation Reference Project',
+          booksAndChapters: [{ bookId: 'MRK' }]
+        }
+      ];
+      const matchingRow: ServalBuildRow = env.createRow({
+        trainingBooks: matchingTrainingReference,
+        translationBooks: matchingTranslationReference
+      });
+      const otherRow: ServalBuildRow = env.createRow({
+        trainingBooks: [
+          {
+            sfProjectId: 'train-2',
+            projectDisplayName: 'OTR - Other Training Project',
+            shortName: 'OTR',
+            projectName: 'Other Training Project',
+            booksAndChapters: [{ bookId: 'LUK' }]
+          }
+        ],
+        translationBooks: []
+      });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      env.component['searchControl'].setValue('trn');
+      env.waitForRowUpdate();
+      const rowsByTrainingShortName: ServalBuildRow[] = [...env.component['rows']];
+
+      env.component['searchControl'].setValue('translation reference project');
+      env.waitForRowUpdate();
+      const rowsByTranslationName: ServalBuildRow[] = [...env.component['rows']];
+
+      expect(rowsByTrainingShortName).toEqual([matchingRow]);
+      expect(rowsByTranslationName).toEqual([matchingRow]);
+    }));
+
+    it('filters rows by referenced book code', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({
+        trainingBooks: env.createProjectBooks('train-1', ['GEN'])
+      });
+      const otherRow: ServalBuildRow = env.createRow({
+        trainingBooks: env.createProjectBooks('train-2', ['LUK'])
+      });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component['searchControl'].setValue('gen');
+      env.waitForRowUpdate();
+
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('clearSearch clears search text and resets filtered rows', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-123' });
+      const otherRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-999' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      env.component['searchControl'].setValue('project-123');
+      env.waitForRowUpdate();
+      expect(env.component['rows']).toEqual([matchingRow]);
+
+      // SUT
+      env.component['clearSearch']();
+      env.waitForRowUpdate();
+
+      expect(env.component['searchControl'].value).toBe('');
+      expect(env.component['rows']).toEqual([matchingRow, otherRow]);
+    }));
+
+    it('uses query param q to set search text and filter rows', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const matchingRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-123' });
+      const otherRow: ServalBuildRow = env.createRow({ projectId: 'sf-project-999' });
+      env.component['allRows'] = [matchingRow, otherRow];
+
+      // SUT
+      env.component.ngOnInit();
+      env.queryParams$.next({ q: 'project-123' });
+      env.waitForRowUpdate();
+
+      expect(env.component['searchControl'].value).toBe('project-123');
+      expect(env.component['rows']).toEqual([matchingRow]);
+    }));
+
+    it('updates query param q when search text changes', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const navigateSpy = spyOn(env.component['router'], 'navigate').and.resolveTo(true);
+
+      // SUT
+      env.component['searchControl'].setValue('project-123');
+      env.waitForRowUpdate();
+
+      expect(navigateSpy).toHaveBeenCalledWith(
+        [],
+        jasmine.objectContaining({
+          queryParams: { q: 'project-123' },
+          queryParamsHandling: 'merge'
+        })
+      );
+    }));
+
+    it('clears query param q when search text is cleared', fakeAsync(() => {
+      const env = new TestEnvironment();
+      const navigateSpy = spyOn(env.component['router'], 'navigate').and.resolveTo(true);
+
+      env.component['searchControl'].setValue('project-123');
+      env.waitForRowUpdate();
+      navigateSpy.calls.reset();
+
+      // SUT
+      env.component['searchControl'].setValue('');
+      env.waitForRowUpdate();
+
+      expect(navigateSpy).toHaveBeenCalledWith(
+        [],
+        jasmine.objectContaining({
+          queryParams: { q: null },
+          queryParamsHandling: 'merge'
+        })
+      );
+    }));
   });
 
   describe('summary stats', () => {
@@ -91,18 +411,18 @@ describe('ServalBuildsComponent', () => {
       const env = new TestEnvironment();
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
       const rows: any[] = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'project-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'project-a',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
-          requesterId: undefined,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: null,
           status: DraftGenerationBuildStatus.Completed
         })
       ];
@@ -126,70 +446,84 @@ describe('ServalBuildsComponent', () => {
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 1),
           requesterId: 'user-1',
           trainingBooks: env.createProjectBooks('proj-a', ['GEN', 'EXO']),
           translationBooks: env.createProjectBooks('proj-a', ['PSA']),
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 3),
-          finishDate: env.addHours(baseStart, 4),
+          sfUserRequested: env.addHours(baseStart, 3),
+          servalCreated: env.addHours(baseStart, 3),
+          servalFinished: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 4),
           requesterId: 'user-2',
           trainingBooks: env.createProjectBooks('proj-a', ['MRK']),
           translationBooks: [],
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 7),
-          finishDate: env.addHours(baseStart, 8),
+          sfUserRequested: env.addHours(baseStart, 7),
+          servalCreated: env.addHours(baseStart, 7),
+          servalFinished: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 8),
           requesterId: 'user-2',
           trainingBooks: env.createProjectBooks('proj-a', ['ROM', '1CO', '2CO']),
           translationBooks: env.createProjectBooks('proj-a', ['MAT', 'LUK']),
-          problems: ['Low confidence'],
+          problems: [{ source: 'serval', severity: 'warning', message: 'Low confidence' }],
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 2.5),
+          sfUserRequested: env.addHours(baseStart, 2),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 2.5),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 2.5),
           requesterId: 'user-2',
           trainingBooks: [],
           translationBooks: [],
           status: DraftGenerationBuildStatus.Active
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 5),
-          finishDate: env.addHours(baseStart, 6),
+          sfUserRequested: env.addHours(baseStart, 5),
+          servalCreated: env.addHours(baseStart, 5),
+          servalFinished: env.addHours(baseStart, 6),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 6),
           requesterId: 'user-3',
           trainingBooks: env.createProjectBooks('proj-b', ['ACT']),
           translationBooks: env.createProjectBooks('proj-b', ['ISA', 'JER', 'EZE']),
           status: DraftGenerationBuildStatus.Faulted
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-c',
-          startDate: env.addHours(baseStart, 9),
-          finishDate: env.addHours(baseStart, 10),
+          sfUserRequested: env.addHours(baseStart, 9),
+          servalCreated: env.addHours(baseStart, 9),
+          servalFinished: env.addHours(baseStart, 10),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
+          requesterId: 'user-4',
           trainingBooks: [],
           translationBooks: [],
-          status: DraftGenerationBuildStatus.Pending,
-          requesterId: 'user-4'
+          status: DraftGenerationBuildStatus.Pending
         }),
-        // This build could not be associated with a project. And so it also will not have been associated with a requester.
-        env.createRowWithDetails({
-          projectId: undefined,
-          startDate: env.addHours(baseStart, 11),
-          finishDate: env.addHours(baseStart, 12),
+        // This build could not be associated with a project.
+        env.createRow({
+          projectId: null,
+          projectDeleted: true,
+          sfUserRequested: env.addHours(baseStart, 11),
+          servalCreated: env.addHours(baseStart, 11),
+          servalFinished: env.addHours(baseStart, 12),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 12),
           trainingBooks: [],
           translationBooks: [],
-          status: DraftGenerationBuildStatus.Pending,
-          requesterId: undefined
+          status: DraftGenerationBuildStatus.Pending
         })
       ];
 
@@ -205,15 +539,213 @@ describe('ServalBuildsComponent', () => {
       expect(summary.faultedBuilds).toBe(1);
       expect(summary.averageTrainingBooksPerBuild).toBeCloseTo(1.1666666667);
       expect(summary.averageTranslationBooksPerBuild).toBeCloseTo(1);
+      expect(summary.totalUniqueTrainingBooks).toBe(7);
+      expect(summary.totalTrainingBooks).toBe(7);
+      expect(summary.totalUniqueTranslationBooks).toBe(6);
+      expect(summary.totalTranslationBooks).toBe(6);
       expect(summary.completedBuilds).toBe(3);
       expect(summary.inProgressBuilds).toBe(2);
       expect(summary.buildsWithProblems).toBe(1);
       expect(summary.unconsideredBuilds).toBe(1);
       expect(summary.meanDurationMs).toBe(3600000);
       expect(summary.maxDurationMs).toBe(3600000);
-      // All rows created above with createRowWithDetails have a servalBuild and no events, so all are "SF did not know about"
       expect(summary.buildsServalDidNotKnowAbout).toBe(0);
-      expect(summary.buildsSfDidNotKnowAbout).toBe(6);
+      expect(summary.buildsSfDidNotKnowAbout).toBe(0);
+    });
+
+    it('counts total and unique training books', () => {
+      const env = new TestEnvironment();
+      const baseStart: Date = new Date('2024-01-01T00:00:00Z');
+      const rows: ServalBuildRow[] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          requesterId: 'user-1',
+          trainingBooks: env.createProjectBooks('proj-a', ['GEN', 'EXO']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-b',
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: 'user-2',
+          trainingBooks: env.createProjectBooks('proj-b', ['GEN']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-c',
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
+          requesterId: 'user-3',
+          trainingBooks: env.createProjectBooks('proj-c', ['LEV']),
+          status: DraftGenerationBuildStatus.Completed
+        })
+      ];
+
+      // SUT
+      const summary: ServalBuildSummary = buildSummary(rows);
+
+      // Total books includes duplicates: [GEN, EXO, GEN, LEV] => 4
+      expect(summary.totalTrainingBooks).toBe(4);
+      // Unique books dedupe by book code globally: [GEN, EXO, LEV] => 3
+      expect(summary.totalUniqueTrainingBooks).toBe(3);
+    });
+
+    it('counts total and unique translation books', () => {
+      const env = new TestEnvironment();
+      const baseStart: Date = new Date('2024-01-01T00:00:00Z');
+      const rows: ServalBuildRow[] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          requesterId: 'user-1',
+          translationBooks: env.createProjectBooks('proj-a', ['GEN', 'EXO']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-b',
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: 'user-2',
+          translationBooks: env.createProjectBooks('proj-b', ['GEN']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-c',
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
+          requesterId: 'user-3',
+          translationBooks: env.createProjectBooks('proj-c', ['LEV']),
+          status: DraftGenerationBuildStatus.Completed
+        })
+      ];
+
+      // SUT
+      const summary: ServalBuildSummary = buildSummary(rows);
+
+      // Total books includes duplicates: [GEN, EXO, GEN, LEV] => 4
+      expect(summary.totalTranslationBooks).toBe(4);
+      // Unique books dedupe by book code globally: [GEN, EXO, LEV] => 3
+      expect(summary.totalUniqueTranslationBooks).toBe(3);
+    });
+
+    it('excludes unconsidered builds from book totals', () => {
+      const env = new TestEnvironment();
+      const baseStart: Date = new Date('2024-01-01T00:00:00Z');
+      const rows: ServalBuildRow[] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          requesterId: 'user-1',
+          trainingBooks: env.createProjectBooks('proj-a', ['GEN', 'EXO']),
+          translationBooks: env.createProjectBooks('proj-a', ['PSA']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: null,
+          projectDeleted: true,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: null,
+          trainingBooks: env.createProjectBooks('proj-orphan', ['LEV', 'NUM']),
+          translationBooks: env.createProjectBooks('proj-orphan', ['ROM', 'ACT']),
+          status: DraftGenerationBuildStatus.Completed
+        })
+      ];
+
+      // SUT
+      const summary: ServalBuildSummary = buildSummary(rows);
+
+      expect(summary.totalBuilds).toBe(1);
+      expect(summary.unconsideredBuilds).toBe(1);
+      // The unconsidered build's books should not contribute to listed totals.
+      expect(summary.totalTrainingBooks).toBe(2);
+      expect(summary.totalUniqueTrainingBooks).toBe(2);
+      expect(summary.totalTranslationBooks).toBe(1);
+      expect(summary.totalUniqueTranslationBooks).toBe(1);
+    });
+
+    it('handles book counting despite chapter numbers present', () => {
+      const env = new TestEnvironment();
+      const baseStart: Date = new Date('2024-01-01T00:00:00Z');
+      const rows: ServalBuildRow[] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          requesterId: 'user-1',
+          trainingBooks: env.createProjectBooks('proj-a', ['GEN1', 'EXO1-10,14']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-b',
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: 'user-2',
+          trainingBooks: env.createProjectBooks('proj-b', ['GEN1', 'EXO']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-c',
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
+          requesterId: 'user-3',
+          trainingBooks: env.createProjectBooks('proj-c', ['GEN2', 'LEV']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-d',
+          servalCreated: env.addHours(baseStart, 6),
+          servalFinished: env.addHours(baseStart, 7),
+          requesterId: 'user-3',
+          trainingBooks: env.createProjectBooks('proj-c', ['GEN']),
+          status: DraftGenerationBuildStatus.Completed
+        })
+      ];
+
+      // SUT
+      const summary: ServalBuildSummary = buildSummary(rows);
+
+      // Total books includes duplicates and is not influenced by chapter
+      // indications: [GEN, EXO, GEN, EXO, GEN, LEV, GEN] => 7
+      expect(summary.totalTrainingBooks).toBe(7);
+      // Unique books dedupe by book code globally, and is not influenced
+      // by chapter indications: [GEN, EXO, LEV] => 3
+      expect(summary.totalUniqueTrainingBooks).toBe(3);
+    });
+
+    it('counts unique books by first three characters even for non-standard tokens', () => {
+      const env = new TestEnvironment();
+      const baseStart: Date = new Date('2024-01-01T00:00:00Z');
+      const rows: ServalBuildRow[] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          requesterId: 'user-1',
+          trainingBooks: env.createProjectBooks('proj-a', ['ABC1', 'ABC2']),
+          status: DraftGenerationBuildStatus.Completed
+        }),
+        env.createRow({
+          projectId: 'proj-b',
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          requesterId: 'user-2',
+          trainingBooks: env.createProjectBooks('proj-b', ['1234', '1235']),
+          status: DraftGenerationBuildStatus.Completed
+        })
+      ];
+
+      // SUT
+      const summary: ServalBuildSummary = buildSummary(rows);
+
+      // Total books: [ABC, ABC, 123, 123] => 4
+      expect(summary.totalTrainingBooks).toBe(4);
+      // Unique books dedupe by first three characters: [ABC, 123] => 2
+      expect(summary.totalUniqueTrainingBooks).toBe(2);
     });
 
     it('uses only completed builds for mean duration', () => {
@@ -221,24 +753,30 @@ describe('ServalBuildsComponent', () => {
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 2),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 2),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 2),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 3),
-          finishDate: env.addHours(baseStart, 4),
+          sfUserRequested: env.addHours(baseStart, 3),
+          servalCreated: env.addHours(baseStart, 3),
+          servalFinished: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 4),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 5),
-          finishDate: env.addHours(baseStart, 10),
+          sfUserRequested: env.addHours(baseStart, 5),
+          servalCreated: env.addHours(baseStart, 5),
+          servalFinished: env.addHours(baseStart, 10),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Active
         })
@@ -268,10 +806,10 @@ describe('ServalBuildsComponent', () => {
       for (let index = 0; index < totalProjects; index++) {
         const requesterId: string = index < 50 ? 'user-1' : 'user-2';
         rows.push(
-          env.createRowWithDetails({
+          env.createRow({
             projectId: `project-${index}`,
-            startDate: env.addHours(baseStart, index * 2),
-            finishDate: env.addHours(baseStart, index * 2 + 1),
+            servalCreated: env.addHours(baseStart, index * 2),
+            servalFinished: env.addHours(baseStart, index * 2 + 1),
             requesterId: requesterId,
             status: DraftGenerationBuildStatus.Completed
           })
@@ -299,10 +837,10 @@ describe('ServalBuildsComponent', () => {
       for (let index = 0; index < totalBuilds; index++) {
         const requesterId: string = index < 50 ? 'user-1' : 'user-2';
         rows.push(
-          env.createRowWithDetails({
+          env.createRow({
             projectId: 'project-1',
-            startDate: env.addHours(baseStart, index * 2),
-            finishDate: env.addHours(baseStart, index * 2 + 1),
+            servalCreated: env.addHours(baseStart, index * 2),
+            servalFinished: env.addHours(baseStart, index * 2 + 1),
             requesterId: requesterId,
             status: DraftGenerationBuildStatus.Completed
           })
@@ -330,10 +868,10 @@ describe('ServalBuildsComponent', () => {
 
       for (let index = 0; index < totalBuildsPerProject; index++) {
         rows.push(
-          env.createRowWithDetails({
+          env.createRow({
             projectId: 'project-a',
-            startDate: env.addHours(baseStart, index * 2),
-            finishDate: env.addHours(baseStart, index * 2 + 1),
+            servalCreated: env.addHours(baseStart, index * 2),
+            servalFinished: env.addHours(baseStart, index * 2 + 1),
             requesterId: 'user-1',
             status: DraftGenerationBuildStatus.Completed
           })
@@ -343,10 +881,10 @@ describe('ServalBuildsComponent', () => {
       for (let index = 0; index < totalBuildsPerProject; index++) {
         const requesterId: string = index < 25 ? 'user-1' : 'user-2';
         rows.push(
-          env.createRowWithDetails({
+          env.createRow({
             projectId: 'project-b',
-            startDate: env.addHours(baseStart, index * 2),
-            finishDate: env.addHours(baseStart, index * 2 + 1),
+            servalCreated: env.addHours(baseStart, index * 2),
+            servalFinished: env.addHours(baseStart, index * 2 + 1),
             requesterId: requesterId,
             status: DraftGenerationBuildStatus.Completed
           })
@@ -368,10 +906,11 @@ describe('ServalBuildsComponent', () => {
 
       const rows = [
         // Build with Serval data - has 2 training books and 1 translation book
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
           requesterId: 'user-1',
           trainingBooks: env.createProjectBooks('proj-a', ['GEN', 'EXO']),
           translationBooks: env.createProjectBooks('proj-a', ['PSA']),
@@ -380,10 +919,11 @@ describe('ServalBuildsComponent', () => {
           hasEvents: true
         }),
         // Build with Serval data - has 3 training books and 2 translation books
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
+          sfUserRequested: env.addHours(baseStart, 2),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
           requesterId: 'user-1',
           trainingBooks: env.createProjectBooks('proj-a', ['MRK', 'LUK', 'JHN']),
           translationBooks: env.createProjectBooks('proj-a', ['MAT', 'ROM']),
@@ -393,11 +933,13 @@ describe('ServalBuildsComponent', () => {
         }),
         // Events-only build - has no Serval data, so no book info is present
         // This should not be counted in the book averages denominator
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 4),
-          finishDate: env.addHours(baseStart, 5),
+          sfUserRequested: env.addHours(baseStart, 4),
+          servalCreated: null,
+          servalFinished: null,
           requesterId: 'user-2',
+          servalBuildId: null,
           trainingBooks: [],
           translationBooks: [],
           status: DraftGenerationBuildStatus.Completed,
@@ -426,43 +968,53 @@ describe('ServalBuildsComponent', () => {
 
       const rows = [
         // Build with Serval data and events (fully known)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed,
           hasServalBuild: true,
           hasEvents: true
         }),
         // Build with events only - no Serval data (Serval did not know about)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
+          sfUserRequested: env.addHours(baseStart, 2),
+          servalCreated: null,
+          servalFinished: null,
           requesterId: 'user-1',
+          servalBuildId: null,
           status: DraftGenerationBuildStatus.Completed,
           hasServalBuild: false,
           hasEvents: true
         }),
         // Another build with events only (Serval did not know about)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 4),
-          finishDate: env.addHours(baseStart, 5),
+          sfUserRequested: env.addHours(baseStart, 4),
+          servalCreated: null,
+          servalFinished: null,
           requesterId: 'user-2',
+          servalBuildId: null,
           status: DraftGenerationBuildStatus.Active,
           hasServalBuild: false,
           hasEvents: true
         }),
-        // Build without SF project ID (unconsidered - should not count)
-        env.createRowWithDetails({
-          projectId: undefined,
-          startDate: env.addHours(baseStart, 6),
-          finishDate: env.addHours(baseStart, 7),
-          requesterId: undefined,
+        // Build without SF project ID (unconsidered - should not count).
+        env.createRow({
+          projectId: null,
+          projectDeleted: true,
+          sfUserRequested: env.addHours(baseStart, 6),
+          servalCreated: null,
+          servalFinished: null,
+          requesterId: null,
+          servalBuildId: null,
           status: DraftGenerationBuildStatus.Pending,
           hasServalBuild: false,
+          // This record doesn't really make sense, if the record has events, but not projectId. But it is
+          // included as part of specification and testing.
           hasEvents: true
         })
       ];
@@ -481,41 +1033,52 @@ describe('ServalBuildsComponent', () => {
 
       const rows = [
         // Build with Serval data and events (fully known)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed,
           hasServalBuild: true,
           hasEvents: true
         }),
         // Build with Serval data only - no SF events (SF did not know about)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
-          requesterId: 'user-1',
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          sfAcknowledgedCompletion: null,
+          requesterId: null,
+          draftGenerationRequestId: null,
           status: DraftGenerationBuildStatus.Completed,
           hasServalBuild: true,
           hasEvents: false
         }),
         // Another build with Serval data only (SF did not know about)
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 4),
-          finishDate: env.addHours(baseStart, 5),
-          requesterId: 'user-2',
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
+          sfAcknowledgedCompletion: null,
+          requesterId: null,
+          draftGenerationRequestId: null,
           status: DraftGenerationBuildStatus.Active,
           hasServalBuild: true,
           hasEvents: false
         }),
         // Build without SF project ID (unconsidered - should not count)
-        env.createRowWithDetails({
-          projectId: undefined,
-          startDate: env.addHours(baseStart, 6),
-          finishDate: env.addHours(baseStart, 7),
-          requesterId: undefined,
+        env.createRow({
+          projectId: null,
+          projectDeleted: true,
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 6),
+          servalFinished: env.addHours(baseStart, 7),
+          sfAcknowledgedCompletion: null,
+          requesterId: null,
+          draftGenerationRequestId: null,
           status: DraftGenerationBuildStatus.Pending,
           hasServalBuild: true,
           hasEvents: false
@@ -542,19 +1105,19 @@ describe('ServalBuildsComponent', () => {
       // Without SF timestamps, gap would be: Serval finish (hour 1) to Serval created (hour 4) = 3 hours = 10800000 ms
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
-          sfAcknowledgedTime: env.addHours(baseStart, 1.5),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 1.5),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 4),
-          finishDate: env.addHours(baseStart, 5),
-          sfUserRequestTime: env.addHours(baseStart, 3),
+          sfUserRequested: env.addHours(baseStart, 3),
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -577,17 +1140,21 @@ describe('ServalBuildsComponent', () => {
       // Expected gap: From Serval finish (hour 1) to Serval created (hour 4) = 3 hours = 10800000 ms
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 4),
-          finishDate: env.addHours(baseStart, 5),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 4),
+          servalFinished: env.addHours(baseStart, 5),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -610,38 +1177,48 @@ describe('ServalBuildsComponent', () => {
       // Average-of-averages would give (2h + 1h) / 2 = 1.5h
       // Flat average of all gaps [1h, 3h, 1h] gives (1 + 3 + 1) / 3 = 5/3 h ≈ 1.667h
       const rows: ServalBuildRow[] = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 6),
-          finishDate: env.addHours(baseStart, 7),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 6),
+          servalFinished: env.addHours(baseStart, 7),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-2',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 3),
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 3),
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-2',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -667,21 +1244,21 @@ describe('ServalBuildsComponent', () => {
       // % on SF = 8/18 = 44.44%
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 10),
-          startDate: env.addHours(baseStart, 2), // Serval created
-          finishDate: env.addHours(baseStart, 8), // Serval finished (6 hours on Serval)
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 8),
-          startDate: env.addHours(baseStart, 2), // Serval created
-          finishDate: env.addHours(baseStart, 6), // Serval finished (4 hours on Serval)
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 6),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 8),
           requesterId: 'user-2',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -702,41 +1279,45 @@ describe('ServalBuildsComponent', () => {
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 10),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 8),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-1',
-          status: DraftGenerationBuildStatus.Completed // This one counts: 40% SF time
+          // This one counts: 40% SF time
+          status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 20),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 4),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 20),
           requesterId: 'user-2',
-          status: DraftGenerationBuildStatus.Active // In progress - should be excluded
+          // In progress - should be excluded
+          status: DraftGenerationBuildStatus.Active
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-c',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 20),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 4),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 20),
           requesterId: 'user-3',
-          status: DraftGenerationBuildStatus.Faulted // Faulted - should be excluded
+          // Faulted - should be excluded
+          status: DraftGenerationBuildStatus.Faulted
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-d',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 20),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 4),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 20),
           requesterId: 'user-4',
-          status: DraftGenerationBuildStatus.Canceled // Cancelled - should be excluded
+          // Cancelled - should be excluded
+          status: DraftGenerationBuildStatus.Canceled
         })
       ];
 
@@ -752,21 +1333,23 @@ describe('ServalBuildsComponent', () => {
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          // Missing sfUserRequestTime
-          sfAcknowledgedTime: env.addHours(baseStart, 10),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 8),
+          // Missing sfUserRequested.
+          sfUserRequested: null,
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-b',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          // Missing sfAcknowledgedTime
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 8),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 8),
+          // Missing sfAcknowledgedCompletion
+          sfAcknowledgedCompletion: null,
           requesterId: 'user-2',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -783,42 +1366,42 @@ describe('ServalBuildsComponent', () => {
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
 
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-valid',
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 10),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 8),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-1',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-invalid-total',
+          sfUserRequested: env.addHours(baseStart, 10),
+          servalCreated: env.addHours(baseStart, 2),
+          servalFinished: env.addHours(baseStart, 4),
           // Invalid total duration: acknowledgment before request
-          sfUserRequestTime: env.addHours(baseStart, 10),
-          sfAcknowledgedTime: env.addHours(baseStart, 8),
-          startDate: env.addHours(baseStart, 2),
-          finishDate: env.addHours(baseStart, 4),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 8),
           requesterId: 'user-2',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-invalid-serval',
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 7),
           // Invalid Serval duration: finish before created
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 10),
-          startDate: env.addHours(baseStart, 7),
-          finishDate: env.addHours(baseStart, 6),
+          servalFinished: env.addHours(baseStart, 6),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 10),
           requesterId: 'user-3',
           status: DraftGenerationBuildStatus.Completed
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-invalid-overlap',
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 1),
+          servalFinished: env.addHours(baseStart, 8),
           // Invalid overlap: Serval runtime longer than full lifecycle in SF
-          sfUserRequestTime: env.addHours(baseStart, 0),
-          sfAcknowledgedTime: env.addHours(baseStart, 5),
-          startDate: env.addHours(baseStart, 1),
-          finishDate: env.addHours(baseStart, 8),
+          sfAcknowledgedCompletion: env.addHours(baseStart, 5),
           requesterId: 'user-4',
           status: DraftGenerationBuildStatus.Completed
         })
@@ -835,31 +1418,34 @@ describe('ServalBuildsComponent', () => {
       const env = new TestEnvironment();
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
       const rows = [
-        // Build 1: has Serval data, finishes at hour 1 (servalFinished). No sfAcknowledgedTime, so the gap
+        // Build 1: has Serval data, finishes at hour 1 (servalFinished). No sfAcknowledgedCompletion, so the gap
         // calculation will fall back to servalFinished for the "previous finish" time.
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 1),
-          sfUserRequestTime: env.addHours(baseStart, 0),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 1),
+          sfAcknowledgedCompletion: null,
           hasServalBuild: true
         }),
-        // Build 2: NO Serval data (hasServalBuild=false), so servalFinished is undefined. Since sfAcknowledgedTime
-        // is also undefined, this build has no known finish time.
-        env.createRowWithDetails({
+        // Build 2: NO Serval data (hasServalBuild=false), so servalFinished is not set. Since sfAcknowledgedCompletion
+        // is also not set, this build has no known finish time.
+        env.createRow({
           projectId: 'proj-a',
-          startDate: undefined,
-          finishDate: undefined,
-          sfUserRequestTime: env.addHours(baseStart, 3),
-          sfAcknowledgedTime: undefined,
+          sfUserRequested: env.addHours(baseStart, 3),
+          servalCreated: null,
+          servalFinished: null,
+          sfAcknowledgedCompletion: null,
+          servalBuildId: null,
           hasServalBuild: false
         }),
         // Build 3: has Serval data, starts at hour 6.
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 6),
-          finishDate: env.addHours(baseStart, 7),
-          sfUserRequestTime: env.addHours(baseStart, 6),
+          sfUserRequested: env.addHours(baseStart, 6),
+          servalCreated: env.addHours(baseStart, 6),
+          servalFinished: env.addHours(baseStart, 7),
+          sfAcknowledgedCompletion: null,
           hasServalBuild: true
         })
       ];
@@ -869,9 +1455,9 @@ describe('ServalBuildsComponent', () => {
       const summary = buildSummary(rows);
 
       expect(gaps.length).toBe(2);
-      // Gap 1→2: Build 1 finishes (servalFinished) at hour 1, Build 2 starts (sfUserRequestTime) at hour 3 = 2h gap.
+      // Gap 1→2: Build 1 finishes (servalFinished) at hour 1, Build 2 starts (sfUserRequested) at hour 3 = 2h gap.
       expect(gaps[0]).toBe(2 * 60 * 60 * 1000);
-      // Gap 2→3: Build 2 has no finish time (no sfAcknowledgedTime and no servalFinished), so the gap is unknown.
+      // Gap 2→3: Build 2 has no finish time (no sfAcknowledgedCompletion and no servalFinished), so the gap is unknown.
       expect(gaps[1]).toBeUndefined();
       // The average only counts known gaps, so the average is just the 2h gap.
       expect(summary.averageInterBuildTimeMs).toBe(2 * 60 * 60 * 1000);
@@ -880,23 +1466,25 @@ describe('ServalBuildsComponent', () => {
     it('records undefined gap and logs error when consecutive builds have overlapping durations', () => {
       const env = new TestEnvironment();
       mockedConsole.reset();
-      mockedConsole.expectAndHide(/Two consecutive builds \(build-id, build-id\) have overlapping durations\./);
+      mockedConsole.expectAndHide(/Two consecutive builds \(build-id1, build-id2\) have overlapping durations\./);
       const baseStart: Date = new Date('2024-01-01T00:00:00Z');
       // Build 1 finishes at hour 5, but build 2 starts at hour 3 — the next build started before the previous
       // finished, so the gap is negative (overlapping).
       const rows = [
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 0),
-          finishDate: env.addHours(baseStart, 5),
-          sfUserRequestTime: env.addHours(baseStart, 0),
+          sfUserRequested: env.addHours(baseStart, 0),
+          servalCreated: env.addHours(baseStart, 0),
+          servalFinished: env.addHours(baseStart, 5),
+          servalBuildId: 'build-id1',
           hasServalBuild: true
         }),
-        env.createRowWithDetails({
+        env.createRow({
           projectId: 'proj-a',
-          startDate: env.addHours(baseStart, 3),
-          finishDate: env.addHours(baseStart, 6),
-          sfUserRequestTime: env.addHours(baseStart, 3),
+          sfUserRequested: env.addHours(baseStart, 3),
+          servalCreated: env.addHours(baseStart, 3),
+          servalFinished: env.addHours(baseStart, 6),
+          servalBuildId: 'build-id2',
           hasServalBuild: true
         })
       ];
@@ -1032,21 +1620,19 @@ describe('ServalBuildsComponent', () => {
       const servalCreated: Date = new Date('2024-06-01T08:05:00Z');
       const servalFinished: Date = new Date('2024-06-01T09:55:00Z');
 
-      const rowWithSfTimestamps: ServalBuildRow = env.createRowWithDetails({
+      const rowWithSfTimestamps: ServalBuildRow = env.createRow({
         projectId: 'proj-1',
-        startDate: servalCreated,
-        finishDate: servalFinished,
-        sfUserRequestTime: sfUserRequestTime,
-        sfAcknowledgedTime: sfAcknowledgedTime,
-        hasServalBuild: true
+        sfUserRequested: sfUserRequestTime,
+        servalCreated: servalCreated,
+        servalFinished: servalFinished,
+        sfAcknowledgedCompletion: sfAcknowledgedTime
       });
-      const rowWithServalOnly: ServalBuildRow = env.createRowWithDetails({
+      const rowWithServalOnly: ServalBuildRow = env.createRow({
         projectId: 'proj-2',
-        startDate: servalCreated,
-        finishDate: servalFinished,
-        sfUserRequestTime: undefined,
-        sfAcknowledgedTime: undefined,
-        hasServalBuild: true
+        sfUserRequested: null,
+        servalCreated: servalCreated,
+        servalFinished: servalFinished,
+        sfAcknowledgedCompletion: null
       });
 
       // SUT
@@ -1069,13 +1655,12 @@ describe('ServalBuildsComponent', () => {
       const sfUserRequestTime: Date = new Date('2024-06-01T08:00:00Z');
       const sfAcknowledgedTime: Date = new Date('2024-06-01T10:00:00Z');
 
-      const row: ServalBuildRow = env.createRowWithDetails({
+      const row: ServalBuildRow = env.createRow({
         projectId: 'proj-1',
-        startDate: new Date('2024-06-01T08:05:00Z'),
-        finishDate: new Date('2024-06-01T09:55:00Z'),
-        sfUserRequestTime: sfUserRequestTime,
-        sfAcknowledgedTime: sfAcknowledgedTime,
-        hasServalBuild: true
+        sfUserRequested: sfUserRequestTime,
+        servalCreated: new Date('2024-06-01T08:05:00Z'),
+        servalFinished: new Date('2024-06-01T09:55:00Z'),
+        sfAcknowledgedCompletion: sfAcknowledgedTime
       });
 
       // SUT
@@ -1093,13 +1678,13 @@ describe('ServalBuildsComponent', () => {
           sfProjectId: '112233',
           projectDisplayName: 'BSB - Berean Standard Bible',
           shortName: 'BSB',
-          books: ['GEN', 'EXO']
+          booksAndChapters: [{ bookId: 'GEN' }, { bookId: 'EXO' }]
         },
         {
           sfProjectId: '222333',
           projectDisplayName: 'ASV - American Standard Version',
           shortName: 'ASV',
-          books: ['EXO', 'LEV']
+          booksAndChapters: [{ bookId: 'EXO' }, { bookId: 'LEV' }]
         }
       ];
 
@@ -1111,13 +1696,89 @@ describe('ServalBuildsComponent', () => {
 
     it('falls back to just the project ID when short name is unavailable', () => {
       const projectBooks: ProjectBooks[] = [
-        { sfProjectId: '112233', projectDisplayName: '112233', shortName: undefined, books: ['GEN'] }
+        {
+          sfProjectId: '112233',
+          projectDisplayName: '112233',
+          shortName: undefined,
+          booksAndChapters: [{ bookId: 'GEN' }]
+        }
       ];
 
       // SUT
       const result: string = ServalBuildsComponent.formatProjectBooks(projectBooks);
 
       expect(result).toBe('112233: GEN');
+    });
+
+    it('includes chapter numbers in compact range notation', () => {
+      const projectBooks: ProjectBooks[] = [
+        {
+          sfProjectId: '112233',
+          projectDisplayName: 'BSB',
+          shortName: 'BSB',
+          booksAndChapters: [{ bookId: 'GEN', chapters: [10, 11, 16, 17, 18, 19] }, { bookId: 'EXO' }]
+        }
+      ];
+
+      // SUT
+      const result: string = ServalBuildsComponent.formatProjectBooks(projectBooks);
+
+      expect(result).toBe('112233 BSB: GEN 10-11, 16-19; EXO');
+    });
+
+    it('compactRangeNotation de-duplicates duplicate chapter numbers', () => {
+      // SUT
+      const result: string = ServalBuildsComponent.compactRangeNotation([10, 10, 11, 10, 16, 16, 17]);
+
+      expect(result).toBe('10-11, 16-17');
+    });
+  });
+
+  describe('determineBuildInputs', () => {
+    it('builds result with desired info', () => {
+      const input: ProjectBooks[] = [
+        {
+          sfProjectId: 'proj-b-id',
+          projectDisplayName: 'B - Project B',
+          shortName: 'B',
+          projectName: 'Project B',
+          booksAndChapters: [{ bookId: 'GEN' }, { bookId: 'EXO' }]
+        }
+      ];
+
+      const results: BuildInputItem[] = ServalBuildsComponent.determineBuildInputs(input);
+
+      expect(results.length).toBe(1);
+      expect(results[0].projectName).toBe('Project B');
+      expect(results[0].shortName).toBe('B');
+      expect(results[0].sfProjectId).toBe('proj-b-id');
+      expect(results[0].projectLink).toBe('/serval-administration/proj-b-id');
+      expect(results[0].booksDisplay).toBe('GEN; EXO');
+    });
+
+    it('omits missing project name and short name values', () => {
+      const input: ProjectBooks[] = [
+        {
+          sfProjectId: 'proj-c-id',
+          projectDisplayName: 'proj-c-id',
+          shortName: undefined,
+          projectName: undefined,
+          booksAndChapters: [{ bookId: 'LEV', chapters: [1, 2, 3] }, { bookId: 'NUM' }]
+        }
+      ];
+
+      const results: BuildInputItem[] = ServalBuildsComponent.determineBuildInputs(input);
+
+      expect(results.length).toBe(1);
+      expect(results[0].projectName).toBeUndefined();
+      expect(results[0].shortName).toBeUndefined();
+      expect(results[0].sfProjectId).toBe('proj-c-id');
+      expect(results[0].booksDisplay).toBe('LEV 1-3; NUM');
+    });
+
+    it('returns empty array for undefined or null input', () => {
+      expect(ServalBuildsComponent.determineBuildInputs(undefined)).toEqual([]);
+      expect(ServalBuildsComponent.determineBuildInputs(null)).toEqual([]);
     });
   });
 
@@ -1173,42 +1834,302 @@ describe('ServalBuildsComponent', () => {
       expect(formatted).toBe('es (Spanish)');
     });
   });
+
+  describe('requesting user details', () => {
+    it('loads requester name from user data', async () => {
+      const env = new TestEnvironment();
+
+      const name: string | undefined = await firstValueFrom(env.component['requesterName']('user02'));
+
+      expect(name).toBe('Test User Name');
+    });
+
+    it('loads requester display name from user data', async () => {
+      const env = new TestEnvironment();
+
+      const displayName: string | undefined = await firstValueFrom(env.component['requesterDisplayName']('user02'));
+
+      expect(displayName).toBe('Test User');
+    });
+
+    it('loads requester email address from user data', async () => {
+      const env = new TestEnvironment();
+
+      const emailAddress: string | undefined = await firstValueFrom(env.component['requesterEmailAddress']('user02'));
+
+      expect(emailAddress).toBe('user02@example.com');
+    });
+
+    it('updates requester details when changes$ emits', async () => {
+      const env = new TestEnvironment();
+      const name$: Observable<string | undefined> = env.component['requesterName']('user02');
+      const displayName$: Observable<string | undefined> = env.component['requesterDisplayName']('user02');
+      const emailAddress$: Observable<string | undefined> = env.component['requesterEmailAddress']('user02');
+
+      expect(await firstValueFrom(name$)).toBe('Test User Name');
+      expect(await firstValueFrom(displayName$)).toBe('Test User');
+      expect(await firstValueFrom(emailAddress$)).toBe('user02@example.com');
+
+      const updatedNamePromise: Promise<string | undefined> = firstValueFrom(name$.pipe(skip(1), take(1)));
+
+      const updatedDisplayNamePromise: Promise<string | undefined> = firstValueFrom(
+        displayName$.pipe(skip(1), take(1))
+      );
+      const updatedEmailAddressPromise: Promise<string | undefined> = firstValueFrom(
+        emailAddress$.pipe(skip(1), take(1))
+      );
+
+      env.requesterDataById.get('user02')!.name = 'Changed User Name';
+      env.requesterDataById.get('user02')!.displayName = 'Changed User';
+      env.requesterDataById.get('user02')!.email = 'changed@example.com';
+      env.requesterChangesById.get('user02')!.next();
+
+      expect(await updatedNamePromise).toBe('Changed User Name');
+      expect(await updatedDisplayNamePromise).toBe('Changed User');
+      expect(await updatedEmailAddressPromise).toBe('changed@example.com');
+    });
+  });
+
+  describe('export', () => {
+    it('exports tsv rows through DraftJobsExportService', () => {
+      const env = new TestEnvironment();
+      const range: NormalizedDateRange = {
+        start: new Date('2024-01-01T00:00:00Z'),
+        end: new Date('2024-01-31T23:59:59Z')
+      };
+      env.component['dateRange$'].next(range);
+      env.component['rows'] = [
+        env.createRow({
+          projectId: 'proj-a',
+          servalCreated: new Date('2024-01-01T00:00:00Z'),
+          requesterId: 'user-1',
+          trainingBooks: env.createProjectBooks('proj-a', ['GEN']),
+          translationBooks: env.createProjectBooks('proj-a', ['MAT'])
+        })
+      ];
+
+      // SUT
+      env.component['exportTsv']();
+
+      verify(mockExportService.exportTsv(anything(), anything(), anything(), anything(), anything())).once();
+      expect().nothing();
+    });
+  });
+
+  describe('problems', () => {
+    const headingSFErrors: string = 'SF errors';
+    const headingSFWarnings: string = 'SF warnings';
+    const headingServalErrors: string = 'Serval errors';
+    const headingServalWarnings: string = 'Serval warnings';
+
+    const msgSFError: string = 'SF error';
+    const msgSFWarning: string = 'SF warning';
+    const msgSFWarning2: string = 'SF warning 2';
+    const msgFaulted: string = 'Faulted: Engine crashed';
+    const msgMissingData: string = 'Missing data';
+    const msgServalWarning: string = 'Serval warning';
+    const msgMessage1: string = 'Message 1';
+    const msgMessage2: string = 'Message 2';
+
+    it('hasAnyProblems returns false when no problems are present', () => {
+      const env = new TestEnvironment();
+      const row: ServalBuildRow = env.createRow({ problems: [] });
+
+      expect(env.component.hasAnyProblems(row)).toBeFalse();
+    });
+
+    it('hasAnyProblems returns true when at least one problem is present', () => {
+      const env = new TestEnvironment();
+      const row: ServalBuildRow = env.createRow({
+        problems: [{ source: 'serval', severity: 'error', message: msgFaulted }]
+      });
+
+      expect(env.component.hasAnyProblems(row)).toBeTrue();
+    });
+
+    it('problems filters by origin and severity', () => {
+      const env = new TestEnvironment();
+      const problems: BuildReportProblem[] = [
+        { source: 'local', severity: 'error', message: msgSFError },
+        { source: 'local', severity: 'warning', message: msgSFWarning2 },
+        { source: 'local', severity: 'warning', message: msgSFWarning },
+        { source: 'serval', severity: 'error', message: msgFaulted },
+        { source: 'serval', severity: 'error', message: msgFaulted },
+        { source: 'serval', severity: 'error', message: msgFaulted },
+        { source: 'serval', severity: 'warning', message: msgMissingData },
+        { source: 'serval', severity: 'warning', message: msgServalWarning },
+        { source: 'serval', severity: 'warning', message: msgServalWarning },
+        { source: 'serval', severity: 'warning', message: msgServalWarning }
+      ];
+      const row: ServalBuildRow = env.createRow({ problems });
+
+      expect(env.component.problems(row, 'local', 'error').length).toBe(1);
+      expect(env.component.problems(row, 'local', 'warning').length).toBe(2);
+      expect(env.component.problems(row, 'serval', 'error').length).toBe(3);
+      expect(env.component.problems(row, 'serval', 'warning').length).toBe(4);
+    });
+
+    it('problemsBadgeTooltip joins all problem messages', () => {
+      const env = new TestEnvironment();
+      const problems: BuildReportProblem[] = [
+        { source: 'local', severity: 'error', message: msgSFError },
+        { source: 'serval', severity: 'warning', message: msgServalWarning }
+      ];
+      const row: ServalBuildRow = env.createRow({ problems });
+
+      const tooltip: string = env.component.problemsBadgeTooltip(row);
+
+      expect(tooltip).toBe(`${msgSFError}. ${msgServalWarning}`);
+    });
+
+    it('problemSections keeps full untruncated problem text', () => {
+      const env = new TestEnvironment();
+      const fullMessage = 'This is a very long Serval warning message that must not be truncated in the dialog.';
+      const problems: BuildReportProblem[] = [
+        { source: 'local', severity: 'error', message: msgSFError },
+        { source: 'serval', severity: 'warning', message: fullMessage }
+      ];
+      const row: ServalBuildRow = env.createRow({ problems });
+
+      const sections: { heading: string; problems: BuildReportProblem[] }[] = env.component.problemSections(row);
+
+      expect(sections[0].heading).toBe(headingSFErrors);
+      expect(sections[0].problems[0].message).toBe(msgSFError);
+      expect(sections[1].heading).toBe(headingSFWarnings);
+      // There are no SF warnings.
+      expect(sections[1].problems.length).toBe(0);
+      expect(sections[2].heading).toBe(headingServalErrors);
+      // There are no Serval errors.
+      expect(sections[2].problems.length).toBe(0);
+      expect(sections[3].heading).toBe(headingServalWarnings);
+      expect(sections[3].problems[0].message).toBe(fullMessage);
+    });
+
+    it('renderProblemMessagesForCard limits returned amount of problems', () => {
+      const env = new TestEnvironment();
+      const problems: BuildReportProblem[] = [
+        { source: 'serval', severity: 'warning', message: 'Message 1' },
+        { source: 'serval', severity: 'warning', message: 'Message 2' },
+        { source: 'serval', severity: 'warning', message: 'Message 3' },
+        { source: 'serval', severity: 'warning', message: 'Message 4' },
+        { source: 'serval', severity: 'warning', message: 'Message 5' },
+        { source: 'serval', severity: 'warning', message: 'Message 6' },
+        { source: 'serval', severity: 'warning', message: 'Message 7' },
+        { source: 'serval', severity: 'warning', message: 'Message 8' },
+        { source: 'serval', severity: 'warning', message: 'Message 9' },
+        { source: 'serval', severity: 'warning', message: 'Message 10' },
+        { source: 'serval', severity: 'warning', message: 'Message 11' },
+        { source: 'serval', severity: 'warning', message: 'Message 12' }
+      ];
+
+      const preview: string[] = env.component.renderProblemMessagesForCard(problems);
+      const limit: number = env.component.problemPreviewLimit;
+      const ellipsisItem: number = 1;
+      expect(preview.length).toBe(limit + ellipsisItem);
+      expect(preview[limit]).toEqual('…');
+    });
+
+    it('renderProblemMessagesForCard returns all messages when not too many', () => {
+      const env = new TestEnvironment();
+      const problems: BuildReportProblem[] = [
+        { source: 'local', severity: 'error', message: msgMessage1 },
+        { source: 'local', severity: 'error', message: msgMessage2 }
+      ];
+
+      const preview: string[] = env.component.renderProblemMessagesForCard(problems);
+      expect(preview.length).toBe(2);
+      expect(preview).toEqual([msgMessage1, msgMessage2]);
+    });
+
+    it('showAllProblems opens serval build problems dialog', () => {
+      const env = new TestEnvironment();
+      let componentArg: any;
+      let configArg: any;
+      when(mockDialogService.openMatDialog(anything(), anything())).thenCall((component: any, config: any) => {
+        componentArg = component;
+        configArg = config;
+        return undefined as never;
+      });
+      const problems: BuildReportProblem[] = [
+        { source: 'local', severity: 'warning', message: msgSFWarning },
+        { source: 'serval', severity: 'error', message: msgFaulted }
+      ];
+      const row: ServalBuildRow = env.createRow({ problems });
+
+      env.component.showAllProblems(row);
+
+      verify(mockDialogService.openMatDialog(anything(), anything())).once();
+      expect(componentArg).toBe(ServalBuildProblemsDialog);
+      expect(configArg.data.sections.length).toBe(4);
+      expect(configArg.data.sections[0].heading).toBe(headingSFErrors);
+      expect(configArg.data.sections[1].heading).toBe(headingSFWarnings);
+      expect(configArg.data.sections[2].heading).toBe(headingServalErrors);
+      expect(configArg.data.sections[3].heading).toBe(headingServalWarnings);
+    });
+  });
 });
 
 /** Provides helpers for constructing test data for ServalBuildsComponent tests. */
 class TestEnvironment {
   readonly component: ServalBuildsComponent;
   readonly fixture: ComponentFixture<ServalBuildsComponent>;
+  private createdRowIndex: number = 0;
+  readonly requesterDataById: Map<string, RequesterInfo> = new Map<string, RequesterInfo>();
+  readonly requesterChangesById: Map<string, Subject<void>> = new Map<string, Subject<void>>();
   readonly builds$: BehaviorSubject<ServalBuildReportDto[] | undefined> = new BehaviorSubject<
     ServalBuildReportDto[] | undefined
   >(undefined);
+  readonly queryParams$: BehaviorSubject<Record<string, unknown>> = new BehaviorSubject<Record<string, unknown>>({});
 
   constructor() {
-    const mockedUserProfileDoc = mock(UserProfileDoc);
-    const userProfileDoc: UserProfileDoc = instance(mockedUserProfileDoc);
-    const profileData: { displayName: string; avatarUrl: string } = {
-      displayName: 'Test User',
-      avatarUrl: ''
-    };
+    this.setRequesterData('user02', { name: 'Test User Name', displayName: 'Test User', email: 'user02@example.com' });
 
-    when(mockedUserProfileDoc.data).thenReturn(profileData);
     when(mockNoticeService.loadingStarted(anything())).thenReturn(undefined);
     when(mockNoticeService.loadingFinished(anything())).thenReturn(undefined);
     when(mockDraftGenerationService.getBuildsSince(anything())).thenReturn(this.builds$);
-    when(mockDialogService.openMatDialog(anything(), anything(), anything())).thenReturn(undefined as never);
+    when(mockDialogService.openMatDialog(anything(), anything())).thenReturn(undefined as never);
+    when(mockDialogService.openGenericDialog(anything())).thenReturn({
+      dialogRef: undefined as never,
+      result: Promise.resolve(undefined)
+    } as never);
     when(mockExportService.exportCsv(anything(), anything(), anything(), anything(), anything())).thenReturn(undefined);
     when(mockExportService.exportRsv(anything(), anything(), anything(), anything(), anything())).thenReturn(undefined);
-    when(mockUserService.getProfile(anything())).thenReturn(Promise.resolve(userProfileDoc));
+    when(mockExportService.exportTsv(anything(), anything(), anything(), anything(), anything())).thenReturn(undefined);
+    when(mockUserService.get(anything(), anything())).thenCall((requesterSFUserId: string) => {
+      const userData: RequesterInfo | undefined = this.requesterDataById.get(requesterSFUserId);
+      const changes$: Subject<void> | undefined = this.requesterChangesById.get(requesterSFUserId);
+      const userDoc = {
+        data: userData,
+        changes$: changes$
+      } as unknown as UserDoc;
+      return Promise.resolve(userDoc);
+    });
     when(mockI18nService.localeCode).thenReturn('en');
     when(mockI18nService.getLanguageDisplayName(anything())).thenReturn(undefined);
+    when(mockedActivatedRoute.queryParams).thenReturn(this.queryParams$);
 
     this.fixture = TestBed.createComponent(ServalBuildsComponent);
     this.component = this.fixture.componentInstance;
   }
 
+  /** Adequate wait for rows to update in response to any changes in filtering/searching. */
+  waitForRowUpdate(): void {
+    flush();
+  }
+
+  setRequesterData(requesterSFUserId: string, userData: RequesterInfo): void {
+    const defaultUserData: RequesterInfo = {
+      name: `${requesterSFUserId} Name`,
+      displayName: `${requesterSFUserId} Display`,
+      email: `${requesterSFUserId}@example.com`
+    };
+    this.requesterDataById.set(requesterSFUserId, { ...defaultUserData, ...userData });
+    this.requesterChangesById.set(requesterSFUserId, new Subject<void>());
+  }
+
   /** Creates a default BuildReportTimeline with optional overrides. */
-  makeTimeline(overrides: Partial<BuildReportTimeline> = {}): BuildReportTimeline {
-    return {
+  static makeTimeline(overrides: Partial<BuildReportTimeline> = {}): BuildReportTimeline {
+    const result = {
       servalCreated: undefined,
       servalStarted: undefined,
       servalCompleted: undefined,
@@ -1221,14 +2142,15 @@ class TestEnvironment {
       phases: undefined,
       ...overrides
     };
+    return result;
   }
 
   /** Creates a default ServalBuildReportDto with optional timeline overrides. */
   makeReport(timelineOverrides: Partial<BuildReportTimeline> = {}): ServalBuildReportDto {
-    return {
+    const result = {
       build: undefined,
       project: undefined,
-      timeline: this.makeTimeline(timelineOverrides),
+      timeline: TestEnvironment.makeTimeline(timelineOverrides),
       config: {
         trainingScriptureRanges: [],
         translationScriptureRanges: [],
@@ -1237,99 +2159,91 @@ class TestEnvironment {
       problems: [],
       draftGenerationRequestId: undefined,
       requesterSFUserId: undefined,
-      status: DraftGenerationBuildStatus.Completed
+      status: DraftGenerationBuildStatus.Completed,
+      buildConfidences: undefined
     };
+    return result;
   }
 
-  createRow(projectDeleted: boolean, durationMs: number): any {
-    const sfProjectId: string | undefined = projectDeleted ? undefined : 'active-project-id';
-    const shortName: string = projectDeleted ? 'DEL' : 'ACT';
-    const name: string = projectDeleted ? 'Deleted Project' : 'Active Project';
-
-    const servalBuild: BuildDto = {
-      id: 'resource-id',
-      href: 'resource-href',
-      revision: 1,
-      engine: { id: 'engine-id', href: 'engine-href' },
-      percentCompleted: 100,
-      message: 'done',
-      state: BuildStates.Completed,
-      queueDepth: 0,
-      additionalInfo: {
-        buildId: 'build-id',
-        step: 0,
-        trainingScriptureRanges: [],
-        translationEngineId: 'translation-engine-id',
-        translationScriptureRanges: [],
-        trainingDataFileIds: [],
-        canDenormalizeQuotes: true
-      }
-    };
-
-    const report: ServalBuildReportDto = {
-      build: servalBuild,
-      project: sfProjectId != null ? { sfProjectId: sfProjectId, shortName: shortName, name: name } : undefined,
-      timeline: this.makeTimeline({
-        servalCreated: new Date(0),
-        servalFinished: new Date(durationMs)
-      }),
-      config: {
-        trainingScriptureRanges: [],
-        translationScriptureRanges: [],
-        trainingDataFileIds: []
-      },
-      problems: [],
-      draftGenerationRequestId: undefined,
-      requesterSFUserId: sfProjectId == null ? undefined : 'requester-user-id',
-      status: DraftGenerationBuildStatus.Completed
-    };
-
-    return {
-      report: report,
-      trainingBooks: [],
-      translationBooks: [],
-      projectNameDisplay: buildProjectDisplayName(shortName, name, sfProjectId),
-      durationMs: durationMs,
-      projectServalAdminUrl: undefined,
-      projectDeleted: sfProjectId == null
-    };
-  }
-
-  createRowWithDetails({
-    durationMs = 1000,
-    projectId = undefined,
-    projectShortName = 'PRJ',
-    projectName = 'Project Name',
-    requesterId = undefined,
-    startDate = new Date(0),
-    finishDate,
+  /** This helper attempts to allow both (1) creating a populated data row with minimal specification, and (2) creating
+   *  a data row with specific missing data fields. Unspecified data will have a default set. If data should be missing,
+   *  specify null. */
+  createRow({
+    projectId = `sf-project-${this.createdRowIndex}`,
+    ptProjectId = `pt-project-${this.createdRowIndex}`,
+    projectShortName = `PRJ${this.createdRowIndex}`,
+    projectName = `Project Name ${this.createdRowIndex}`,
+    sfUserRequested = new Date(Date.UTC(2024, 0, 1 + this.createdRowIndex, 0, 0, 0, 0)),
+    // servalCreated is at minute 2 since the SF build request could be at minute 1 if included here.
+    servalCreated = notNull(sfUserRequested) ? this.addMinutes(sfUserRequested, 2) : null,
+    servalFinished = notNull(servalCreated) ? this.addMinutes(servalCreated, 1) : null,
+    sfAcknowledgedCompletion = notNull(servalFinished) ? this.addMinutes(servalFinished, 1) : null,
+    requesterId = `user-${this.createdRowIndex}`,
+    servalBuildId = `build-${this.createdRowIndex}`,
+    draftGenerationRequestId = `draft-request-${this.createdRowIndex}`,
     trainingBooks = [],
     translationBooks = [],
     status = DraftGenerationBuildStatus.Completed,
     problems = [],
-    sfUserRequestTime = undefined,
-    sfAcknowledgedTime = undefined,
+    projectDeleted = false,
     hasServalBuild = true,
-    hasEvents = false
+    hasEvents = true,
+    buildConfidences = undefined
   }: {
-    durationMs?: number;
-    projectId?: string;
+    projectId?: string | null;
+    ptProjectId?: string;
     projectShortName?: string;
     projectName?: string;
-    requesterId?: string;
-    startDate?: Date;
-    finishDate?: Date;
+    sfUserRequested?: Date | null;
+    servalCreated?: Date | null;
+    servalFinished?: Date | null;
+    sfAcknowledgedCompletion?: Date | null;
+    requesterId?: string | null;
+    servalBuildId?: string | null;
+    draftGenerationRequestId?: string | null;
     trainingBooks?: ProjectBooks[];
     translationBooks?: ProjectBooks[];
     status?: DraftGenerationBuildStatus;
-    problems?: string[];
-    sfUserRequestTime?: Date;
-    sfAcknowledgedTime?: Date;
+    problems?: BuildReportProblem[];
+    projectDeleted?: boolean;
+    /** Whether or not there is a Serval build that this row is based on. Records that correspond to no Serval build
+     * aren't able to have certain kinds of data. */
     hasServalBuild?: boolean;
+    /** Whether or not there are any events from which this row is based on. Records that correspond to no events
+     * aren't able to have certain kinds of data. */
     hasEvents?: boolean;
-  } = {}): any {
-    const start: Date = startDate ?? new Date(0);
-    const computedFinish: Date = finishDate ?? new Date(start.getTime() + durationMs);
+    buildConfidences?: BuildConfidences;
+  }): ServalBuildRow {
+    if (!hasEvents) {
+      // Check data consistency here rather than expect each caller to not make a mistake.
+      if (
+        sfUserRequested != null ||
+        sfAcknowledgedCompletion != null ||
+        draftGenerationRequestId != null ||
+        requesterId != null ||
+        trainingBooks.length > 0 ||
+        translationBooks.length > 0
+      ) {
+        throw Error(`test setup error: hasEvents is false but event-derived data is set.`);
+      }
+    }
+
+    if (!hasServalBuild && (servalCreated != null || servalFinished != null || servalBuildId != null)) {
+      // Note that an events-only build *could* contain the Serval build ID, since it is stored in
+      // some events. But the backend would need to bring that information through in the
+      // ServalBuildReportDto. For now, an events-only build should not have a Serval build ID.
+      //
+      // Note: Lists of training books and translation books come from events, not from the Serval build
+      // information. So they are not part of this data consistency check.
+      throw Error('test setup error: hasServalBuild is false but Serval-derived data is set.');
+    }
+
+    this.createdRowIndex++;
+
+    const computedDurationMs: number | undefined = ServalBuildsComponent['calculateDurationMs'](
+      sfUserRequested ?? servalCreated ?? undefined,
+      sfAcknowledgedCompletion ?? servalFinished ?? undefined
+    );
 
     const servalBuild: BuildDto | undefined = hasServalBuild
       ? {
@@ -1342,14 +2256,14 @@ class TestEnvironment {
           state: status.toUpperCase() as BuildStates,
           queueDepth: 0,
           additionalInfo: {
-            buildId: 'build-id',
+            buildId: servalBuildId ?? '',
             step: 0,
             trainingScriptureRanges: [],
             translationEngineId: 'translation-engine-id',
             translationScriptureRanges: [],
             trainingDataFileIds: [],
             canDenormalizeQuotes: true,
-            requestedByUserId: requesterId
+            requestedByUserId: requesterId ?? undefined
           }
         }
       : undefined;
@@ -1357,13 +2271,15 @@ class TestEnvironment {
     const report: ServalBuildReportDto = {
       build: servalBuild,
       project:
-        projectId != null ? { sfProjectId: projectId, shortName: projectShortName, name: projectName } : undefined,
-      timeline: this.makeTimeline({
-        servalCreated: hasServalBuild ? start : undefined,
-        servalFinished: hasServalBuild ? computedFinish : undefined,
-        sfUserRequested: sfUserRequestTime ?? (hasEvents ? start : undefined),
-        sfAcknowledgedCompletion: sfAcknowledgedTime,
-        requestTime: sfUserRequestTime ?? start
+        projectId != null
+          ? { sfProjectId: projectId, ptProjectId: ptProjectId, shortName: projectShortName, name: projectName }
+          : undefined,
+      timeline: TestEnvironment.makeTimeline({
+        servalCreated: servalCreated ?? undefined,
+        servalFinished: servalFinished ?? undefined,
+        sfUserRequested: sfUserRequested ?? undefined,
+        sfAcknowledgedCompletion: sfAcknowledgedCompletion ?? undefined,
+        requestTime: sfUserRequested ?? servalCreated ?? undefined
       }),
       config: {
         trainingScriptureRanges: [],
@@ -1371,27 +2287,29 @@ class TestEnvironment {
         trainingDataFileIds: []
       },
       problems: problems,
-      draftGenerationRequestId: undefined,
-      requesterSFUserId: requesterId,
-      status: status
+      draftGenerationRequestId: draftGenerationRequestId ?? undefined,
+      requesterSFUserId: requesterId ?? undefined,
+      status: status,
+      buildConfidences: buildConfidences
     };
 
-    const durationValue: number = computedFinish.getTime() - start.getTime();
-
-    return {
+    const result: ServalBuildRow = {
       report: report,
       trainingBooks: trainingBooks,
       translationBooks: translationBooks,
-      projectNameDisplay: buildProjectDisplayName(projectShortName, projectName, projectId),
-      durationMs: durationValue,
+      projectNameDisplay: buildProjectDisplayName(projectShortName, projectName, projectId ?? undefined),
+      durationMs: computedDurationMs,
       projectServalAdminUrl: undefined,
-      projectDeleted: projectId == null
+      projectDeleted: projectDeleted
     };
+    return result;
   }
 
   createProjectBooks(projectId: string, books: string[], projectDisplayName?: string): ProjectBooks[] {
     const displayName: string = projectDisplayName ?? projectId.toUpperCase();
-    return [{ sfProjectId: projectId, projectDisplayName: displayName, books: books }];
+    return [
+      { sfProjectId: projectId, projectDisplayName: displayName, booksAndChapters: books.map(b => ({ bookId: b })) }
+    ];
   }
 
   createReport({
@@ -1430,7 +2348,7 @@ class TestEnvironment {
     return {
       build: servalBuild,
       project: { sfProjectId: 'project-id', shortName: 'PRJ', name: 'Project Name' },
-      timeline: this.makeTimeline({
+      timeline: TestEnvironment.makeTimeline({
         servalCreated: dateCreated,
         servalFinished: dateFinished,
         sfUserRequested: userRequestTime,
@@ -1445,7 +2363,8 @@ class TestEnvironment {
       problems: [],
       draftGenerationRequestId: undefined,
       requesterSFUserId: undefined,
-      status: DraftGenerationBuildStatus.Completed
+      status: DraftGenerationBuildStatus.Completed,
+      buildConfidences: undefined
     };
   }
 
@@ -1453,5 +2372,11 @@ class TestEnvironment {
     const millisecondsPerHour: number = 1000 * 60 * 60;
     const startMs: number = date.getTime();
     return new Date(startMs + hours * millisecondsPerHour);
+  }
+
+  addMinutes(date: Date, minutes: number): Date {
+    const millisecondsPerMinute: number = 1000 * 60;
+    const startMs: number = date.getTime();
+    return new Date(startMs + minutes * millisecondsPerMinute);
   }
 }

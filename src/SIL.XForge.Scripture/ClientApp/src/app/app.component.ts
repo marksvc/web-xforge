@@ -51,9 +51,9 @@ import { quietTakeUntilDestroyed } from 'xforge-common/util/rxjs-util';
 import { issuesEmailTemplate, supportedBrowser } from 'xforge-common/utils';
 import versionData from '../../../version.json';
 import { environment } from '../environments/environment';
+import { BrandingService } from './core/branding.service';
 import { SFProjectProfileDoc } from './core/models/sf-project-profile-doc';
 import { roleCanAccessTranslate } from './core/models/sf-project-role-info';
-import { SFProjectUserConfigDoc } from './core/models/sf-project-user-config-doc';
 import { SFProjectService } from './core/sf-project.service';
 import { NavigationComponent } from './navigation/navigation.component';
 import { GlobalNoticesComponent } from './shared/global-notices/global-notices.component';
@@ -108,7 +108,6 @@ export class AppComponent extends DataLoadingComponent implements OnInit, OnDest
   protected isScreenTiny = false;
 
   private currentUserDoc?: UserDoc;
-  private projectUserConfigDoc?: SFProjectUserConfigDoc;
   private isLoggedInUserAnonymous: boolean = false;
   private _selectedProjectDoc?: SFProjectProfileDoc;
   private selectedProjectDeleteSub?: Subscription;
@@ -137,6 +136,7 @@ export class AppComponent extends DataLoadingComponent implements OnInit, OnDest
     private readonly pwaService: PwaService,
     private readonly themeService: ThemeService,
     private readonly fontService: FontService,
+    private readonly brandingService: BrandingService,
     onlineStatusService: OnlineStatusService,
     private destroyRef: DestroyRef
   ) {
@@ -291,7 +291,7 @@ export class AppComponent extends DataLoadingComponent implements OnInit, OnDest
 
   async ngOnInit(): Promise<void> {
     await this.authService.loggedIn;
-    this.document.title = environment.siteName;
+    this.document.title = this.brandingService.siteName;
     this.loadingStarted();
     this.currentUserDoc = await this.userService.getCurrentUser();
     const userData: User | undefined = cloneDeep(this.currentUserDoc.data);
@@ -332,10 +332,7 @@ export class AppComponent extends DataLoadingComponent implements OnInit, OnDest
         }
         this.projectFont = this.fontService.getFontFamilyFromProject(this._selectedProjectDoc.data);
         void this.userService.setCurrentProjectId(this.currentUserDoc!, this._selectedProjectDoc.id);
-        this.projectUserConfigDoc = await this.projectService.getUserConfig(
-          this._selectedProjectDoc.id,
-          this.currentUserDoc!.id
-        );
+
         if (this.selectedProjectDeleteSub != null) {
           this.selectedProjectDeleteSub.unsubscribe();
         }
@@ -369,15 +366,12 @@ export class AppComponent extends DataLoadingComponent implements OnInit, OnDest
               void this.projectService.localDelete(this._selectedProjectDoc.id);
             }
 
-            if (this.projectUserConfigDoc != null) {
-              checkAppAccess(
-                this._selectedProjectDoc,
-                this.currentUserDoc.id,
-                this.projectUserConfigDoc,
-                this.locationService.pathname,
-                this.router
-              );
-            }
+            checkAppAccess(
+              this._selectedProjectDoc,
+              this.currentUserDoc.id,
+              this.locationService.pathname,
+              this.router
+            );
           }
         });
 

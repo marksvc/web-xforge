@@ -39,7 +39,8 @@
     "appearance": "Apariencia",
     "appearance_device": "Dispositivo",
     "appearance_dark": "Oscuro",
-    "appearance_light": "Luz"
+    "appearance_light": "Luz",
+    "experimental_features": "Funciones experimentales"
   },
   "attach_audio": {
     "tooltip_record": "Grabar audio",
@@ -342,6 +343,10 @@
     "network_request_failed": "Una solicitud de red falló. Algunas funciones pueden no estar disponibles.",
     "out_of_space": "Se produjo error porque su dispositivo no tiene espacio de almacenamiento.",
     "unknown_error": "Error desconocido"
+  },
+  "experimental_features_dialog": {
+    "title": "Funciones experimentales",
+    "description": "Estas funciones experimentales se pueden activar o desactivar y solo se aplican a su cuenta. Actualmente, al cerrar sesión y volver a iniciar sesión se restablecerán. Si las pruebas, envíanos tus comentarios para que podamos mejorarlas."
   },
   "file_service": {
     "failed_to_save": "No se guardaron los cambios. Por favor, compruebe que su dispositivo tenga los 500 MB de espacio libre recomendados.",

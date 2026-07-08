@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -167,8 +168,9 @@ public class MachineProjectService(
                     curUserId,
                     buildConfig.ProjectId,
                     buildId: null,
-                    buildState: nameof(JobState.Canceled),
-                    websiteUrl: new Uri(siteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+                    buildState: JobState.Canceled,
+                    websiteUrl: siteOptions.Value.WebsiteUrl,
+                    cancellationToken
                 );
             }
         }
@@ -200,8 +202,9 @@ public class MachineProjectService(
                     curUserId,
                     buildConfig.ProjectId,
                     buildId: null,
-                    buildState: nameof(JobState.Canceled),
-                    websiteUrl: new Uri(siteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+                    buildState: JobState.Canceled,
+                    websiteUrl: siteOptions.Value.WebsiteUrl,
+                    cancellationToken
                 );
             }
         }
@@ -251,8 +254,9 @@ public class MachineProjectService(
                     curUserId,
                     buildConfig.ProjectId,
                     buildId: null,
-                    buildState: nameof(JobState.Faulted),
-                    websiteUrl: new Uri(siteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+                    buildState: JobState.Faulted,
+                    websiteUrl: siteOptions.Value.WebsiteUrl,
+                    cancellationToken
                 );
             }
         }
@@ -442,8 +446,9 @@ public class MachineProjectService(
         string curUserId,
         string sfProjectId,
         string? buildId,
-        string buildState,
-        Uri websiteUrl
+        JobState buildState,
+        Uri websiteUrl,
+        CancellationToken cancellationToken
     )
     {
         // Get the user who requested the build
@@ -457,21 +462,21 @@ public class MachineProjectService(
 
             // Build the email
             string resourceKeySubject =
-                buildState == nameof(JobState.Completed)
+                buildState == JobState.Completed
                     ? SharedResource.Keys.DraftGeneratedEmailSubject
                     : SharedResource.Keys.DraftNotGeneratedEmailSubject;
             string subject = localizer[resourceKeySubject, siteOptions.Value.Name];
             string resourceKeyBody = buildState switch
             {
-                nameof(JobState.Completed) => SharedResource.Keys.DraftGeneratedEmailBody,
-                nameof(JobState.Canceled) => SharedResource.Keys.DraftCanceledEmailBody,
+                JobState.Completed => SharedResource.Keys.DraftGeneratedEmailBody,
+                JobState.Canceled => SharedResource.Keys.DraftCanceledEmailBody,
                 _ => SharedResource.Keys.DraftFailedEmailBody,
             };
             string url = $"{websiteUrl.ToString().TrimEnd('/')}/projects/{sfProjectId}/draft-generation";
             string body =
-                $"<p>{localizer[resourceKeyBody, projectDoc.Data.ShortName]}</p>"
+                $"<p>{localizer[resourceKeyBody, WebUtility.HtmlEncode(projectDoc.Data.ShortName)]}</p>"
                 + $"<p>{localizer[SharedResource.Keys.DraftEmailMoreInformation, url]}</p>";
-            await emailService.SendEmailAsync(userDoc.Data.Email, subject, body);
+            await emailService.SendEmailAsync(userDoc.Data.Email, subject, body, cancellationToken);
         }
         else
         {
@@ -482,106 +487,6 @@ public class MachineProjectService(
                 sfProjectId.Sanitize(),
                 curUserId.Sanitize()
             );
-        }
-    }
-
-    /// <summary>
-    /// Updates the language configuration for the training and drafting sources.
-    /// </summary>
-    /// <param name="curUserId">The current user identifier.</param>
-    /// <param name="sfProjectId">The Scripture Forge project identifier.</param>
-    /// <returns>The asynchronous task.</returns>
-    /// <exception cref="DataNotFoundException">The project or user secret does not exist.</exception>
-    public async Task UpdateTranslationSourcesAsync(string curUserId, string sfProjectId)
-    {
-        // Get the user secret
-        if (!(await userSecrets.TryGetAsync(curUserId)).TryResult(out UserSecret userSecret))
-        {
-            throw new DataNotFoundException("The user secret does not exist.");
-        }
-
-        // Load the project from the realtime service
-        await using IConnection conn = await realtimeService.ConnectAsync(curUserId);
-        IDocument<SFProject> projectDoc = await conn.FetchAsync<SFProject>(sfProjectId);
-        if (!projectDoc.IsLoaded)
-        {
-            throw new DataNotFoundException("The project does not exist.");
-        }
-
-        // Ensure that name, writing system and RTL are correct for training sources
-        for (int index = 0; index < projectDoc.Data.TranslateConfig.DraftConfig.TrainingSources.Count; index++)
-        {
-            // Retrieve the Paratext settings for the training source
-            ParatextSettings? translateSourceSettings = paratextService.GetParatextSettings(
-                userSecret,
-                projectDoc.Data.TranslateConfig.DraftConfig.TrainingSources[index].ParatextId
-            );
-
-            // Copy the index so that it is captured correctly in the lambda
-            int pos = index;
-            if (translateSourceSettings is not null)
-            {
-                await projectDoc.SubmitJson0OpAsync(op =>
-                {
-                    op.Set(
-                        pd => pd.TranslateConfig.DraftConfig.TrainingSources[pos].IsRightToLeft,
-                        translateSourceSettings.IsRightToLeft
-                    );
-                    if (translateSourceSettings.LanguageTag is not null)
-                    {
-                        op.Set(
-                            pd => pd.TranslateConfig.DraftConfig.TrainingSources[pos].WritingSystem.Tag,
-                            translateSourceSettings.LanguageTag
-                        );
-                    }
-
-                    if (translateSourceSettings.FullName is not null)
-                    {
-                        op.Set(
-                            pd => pd.TranslateConfig.DraftConfig.TrainingSources[pos].Name,
-                            translateSourceSettings.FullName
-                        );
-                    }
-                });
-            }
-        }
-
-        // Ensure that name, writing system and RTL are correct for drafting sources
-        for (int index = 0; index < projectDoc.Data.TranslateConfig.DraftConfig.DraftingSources.Count; index++)
-        {
-            // Retrieve the Paratext settings for the drafting source
-            ParatextSettings? translateSourceSettings = paratextService.GetParatextSettings(
-                userSecret,
-                projectDoc.Data.TranslateConfig.DraftConfig.DraftingSources[index].ParatextId
-            );
-
-            // Copy the index so that it is captured correctly in the lambda
-            int pos = index;
-            if (translateSourceSettings is not null)
-            {
-                await projectDoc.SubmitJson0OpAsync(op =>
-                {
-                    op.Set(
-                        pd => pd.TranslateConfig.DraftConfig.DraftingSources[pos].IsRightToLeft,
-                        translateSourceSettings.IsRightToLeft
-                    );
-                    if (translateSourceSettings.LanguageTag is not null)
-                    {
-                        op.Set(
-                            pd => pd.TranslateConfig.DraftConfig.DraftingSources[pos].WritingSystem.Tag,
-                            translateSourceSettings.LanguageTag
-                        );
-                    }
-
-                    if (translateSourceSettings.FullName is not null)
-                    {
-                        op.Set(
-                            pd => pd.TranslateConfig.DraftConfig.DraftingSources[pos].Name,
-                            translateSourceSettings.FullName
-                        );
-                    }
-                });
-            }
         }
     }
 
@@ -935,14 +840,14 @@ public class MachineProjectService(
             throw new DataNotFoundException($"The directory could not be found for {paratextId}");
         }
 
-        using var archive = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true);
+        await using var archive = new ZipArchive(outputStream, ZipArchiveMode.Create, leaveOpen: true);
         foreach (string filePath in fileSystemService.EnumerateFiles(path))
         {
             try
             {
                 await using Stream fileStream = fileSystemService.OpenFile(filePath, FileMode.Open);
                 ZipArchiveEntry entry = archive.CreateEntry(Path.GetFileName(filePath));
-                await using Stream entryStream = entry.Open();
+                await using Stream entryStream = await entry.OpenAsync(cancellationToken);
                 await fileStream.CopyToAsync(entryStream, cancellationToken);
             }
             catch (FileNotFoundException e)
@@ -1091,8 +996,11 @@ public class MachineProjectService(
                     if (!string.IsNullOrWhiteSpace(writingSystem.Tag))
                     {
                         await projectDoc.SubmitJson0OpAsync(op =>
-                            op.Set(p => p.TranslateConfig.Source.WritingSystem.Tag, writingSystem.Tag)
-                        );
+                        {
+                            op.Set(p => p.TranslateConfig.Source.WritingSystem.Region, writingSystem.Region);
+                            op.Set(p => p.TranslateConfig.Source.WritingSystem.Script, writingSystem.Script);
+                            op.Set(p => p.TranslateConfig.Source.WritingSystem.Tag, writingSystem.Tag);
+                        });
                     }
                 }
             }
@@ -1271,7 +1179,9 @@ public class MachineProjectService(
                                 ScriptureRange = buildConfig
                                     .TranslationScriptureRanges.FirstOrDefault(t => t.ProjectId == s.ProjectId)
                                     ?.ScriptureRange,
-                            }),
+                            })
+                            // Only the first source corpus in a parallel corpus may be filtered for pretranslation.
+                            .Take(1),
                     ],
                 },
             ],
@@ -1807,6 +1717,39 @@ public class MachineProjectService(
                 )
         );
 
+        // Get the drafting source projects for the NMT/SMT translation corpus
+        List<string> sourceProjectIds = preTranslate
+            ? [.. project.TranslateConfig.DraftConfig.DraftingSources.Select(s => s.ProjectRef)]
+            : [project.TranslateConfig.Source!.ProjectRef];
+
+        // If the base project is present, upload it for versification reference.
+        // The versification is only required for NMT/Echo builds.
+        if (preTranslate && !string.IsNullOrEmpty(project.TranslateConfig.BaseProject?.ParatextId))
+        {
+            SFProject? baseProject = await realtimeService
+                .QuerySnapshots<SFProject>()
+                .FirstOrDefaultAsync(
+                    p => p.ParatextId == project.TranslateConfig.BaseProject.ParatextId,
+                    cancellationToken
+                );
+            if (baseProject is not null)
+            {
+                // If there is no writing system, or the project is not on disk, we cannot upload the project to Serval
+                string baseProjectPath = Path.Join(siteOptions.Value.SiteDir, "sync", baseProject.ParatextId, "target");
+                if (
+                    !string.IsNullOrWhiteSpace(baseProject.WritingSystem.Tag)
+                    && fileSystemService.DirectoryExists(baseProjectPath)
+                )
+                {
+                    projects.Add((baseProject.Id, baseProject.ParatextId, baseProject.WritingSystem.Tag));
+
+                    // Include the base project in the source project ids. Although it will not be used for drafting,
+                    // it will be used for versification reference for the target project.
+                    sourceProjectIds.Add(baseProject.Id);
+                }
+            }
+        }
+
         // Create and upload the Serval Corpus Files
         List<ServalCorpusFile> servalCorpusFiles = [];
         foreach ((string projectId, string paratextId, string languageCode) in projects)
@@ -1855,15 +1798,13 @@ public class MachineProjectService(
             );
         }
 
-        // Get the drafting source projects for the NMT/SMT translation corpus
-        string[] sourceProjectIds = preTranslate
-            ? [.. project.TranslateConfig.DraftConfig.DraftingSources.Select(s => s.ProjectRef)]
-            : [project.TranslateConfig.Source!.ProjectRef];
-
         // Set up the parallel corpus for NMT/SMT translation
         List<ServalCorpusFile> sourceCorpora =
         [
-            .. servalCorpusFiles.Where(f => sourceProjectIds.Contains(f.ProjectId)),
+            // The order is important, as filtering can only be performed on the first corpus
+            .. servalCorpusFiles
+                .Where(f => sourceProjectIds.Contains(f.ProjectId))
+                .OrderBy(i => sourceProjectIds.IndexOf(i.ProjectId)),
         ];
         List<ServalCorpusFile> targetCorpora = [servalCorpusFiles.Single(f => f.ProjectId == project.Id)];
         List<string> sourceCorpusIds = [.. sourceCorpora.Select(f => f.CorpusId)];

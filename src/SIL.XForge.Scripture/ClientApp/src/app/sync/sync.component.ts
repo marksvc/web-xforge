@@ -14,6 +14,7 @@ import { CommandErrorCode } from 'xforge-common/command.service';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
 import { DialogService } from 'xforge-common/dialog.service';
 import { I18nService } from 'xforge-common/i18n.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { quietTakeUntilDestroyed } from 'xforge-common/util/rxjs-util';
@@ -22,6 +23,7 @@ import { SFProjectDoc } from '../core/models/sf-project-doc';
 import { ParatextService } from '../core/paratext.service';
 import { SFProjectService } from '../core/sf-project.service';
 import { NoticeComponent } from '../shared/notice/notice.component';
+import { ParatextAccountNoticeComponent } from '../shared/paratext-account-notice/paratext-account-notice.component';
 import { SyncProgressComponent } from './sync-progress/sync-progress.component';
 /** Reports as to whether a given project is actively syncing right now. */
 export function isSFProjectSyncing(project: SFProjectProfile): boolean {
@@ -36,7 +38,17 @@ enum SyncErrorCodes {
   selector: 'app-sync',
   templateUrl: './sync.component.html',
   styleUrls: ['./sync.component.scss'],
-  imports: [TranslocoModule, NoticeComponent, MatCard, MatButton, MatIcon, SyncProgressComponent, MatHint, MatTooltip]
+  imports: [
+    TranslocoModule,
+    NoticeComponent,
+    ParatextAccountNoticeComponent,
+    MatCard,
+    MatButton,
+    MatIcon,
+    SyncProgressComponent,
+    MatHint,
+    MatTooltip
+  ]
 })
 export class SyncComponent extends DataLoadingComponent implements OnInit {
   isAppOnline: boolean = false;
@@ -176,7 +188,10 @@ export class SyncComponent extends DataLoadingComponent implements OnInit {
     );
 
     projectId$.pipe(quietTakeUntilDestroyed(this.destroyRef)).subscribe(async projectId => {
-      this.projectDoc = await this.projectService.get(projectId);
+      this.projectDoc = await this.projectService.subscribe(
+        projectId,
+        new DocSubscription('SyncComponent', this.destroyRef)
+      );
       this.checkSyncStatus();
       this.loadingFinished();
 
@@ -188,14 +203,6 @@ export class SyncComponent extends DataLoadingComponent implements OnInit {
         }
       });
     });
-  }
-
-  logInWithParatext(): void {
-    if (this.projectDoc == null) {
-      return;
-    }
-    const url = '/projects/' + this.projectDoc.id + '/sync';
-    this.paratextService.linkParatext(url);
   }
 
   syncProject(): void {

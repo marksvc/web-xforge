@@ -26,6 +26,7 @@ import { ExternalUrlService } from 'xforge-common/external-url.service';
 import { FeatureFlagService } from 'xforge-common/feature-flags/feature-flag.service';
 import { I18nService, TextAroundTemplate } from 'xforge-common/i18n.service';
 import { ElementState } from 'xforge-common/models/element-state';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
@@ -41,6 +42,7 @@ import { ParatextService } from '../core/paratext.service';
 import { SFProjectService } from '../core/sf-project.service';
 import { ProjectSelectComponent } from '../project-select/project-select.component';
 import { InfoComponent } from '../shared/info/info.component';
+import { ParatextAccountNoticeComponent } from '../shared/paratext-account-notice/paratext-account-notice.component';
 import { DeleteProjectDialogComponent } from './delete-project-dialog/delete-project-dialog.component';
 
 /** Allows user to configure high-level settings of how SF will use their Paratext project. */
@@ -67,7 +69,8 @@ import { DeleteProjectDialogComponent } from './delete-project-dialog/delete-pro
     MatRadioButton,
     TranslocoMarkupComponent,
     RouterLinkDirective,
-    MatCardActions
+    MatCardActions,
+    ParatextAccountNoticeComponent
   ]
 })
 export class SettingsComponent extends DataLoadingComponent implements OnInit {
@@ -218,7 +221,9 @@ export class SettingsComponent extends DataLoadingComponent implements OnInit {
             firstValueFrom(this.paratextService.getParatextUsername()).then((username: string | undefined) => {
               if (username != null) this.paratextUsername = username;
             }),
-            this.projectService.get(projectId).then(projectDoc => (this.projectDoc = projectDoc))
+            this.projectService
+              .subscribe(projectId, new DocSubscription('SettingsComponent', this.destroyRef))
+              .then(projectDoc => (this.projectDoc = projectDoc))
           ]).then(() => {
             if (this.projectDoc != null) {
               this.updateSettingsInfo();
@@ -270,15 +275,6 @@ export class SettingsComponent extends DataLoadingComponent implements OnInit {
           this.updateFormEnabled();
         }
       });
-  }
-
-  logInWithParatext(): void {
-    if (this.projectDoc == null) {
-      return;
-    }
-
-    const url = '/projects/' + this.projectDoc.id + '/settings';
-    this.paratextService.linkParatext(url);
   }
 
   openDeleteProjectDialog(): void {

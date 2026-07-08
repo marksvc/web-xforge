@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using SIL.XForge.Scripture.Models;
@@ -6,13 +7,10 @@ namespace SIL.XForge.Scripture.Services;
 
 public interface IPreTranslationService
 {
-    Task<PreTranslation[]> GetPreTranslationsAsync(
+    Task<IEnumerable<VerseConfidence>> GetVerseConfidencesAsync(
         string sfProjectId,
-        int bookNum,
-        int chapterNum,
         CancellationToken cancellationToken
     );
-
     Task<string> GetPreTranslationUsfmAsync(
         string sfProjectId,
         int bookNum,

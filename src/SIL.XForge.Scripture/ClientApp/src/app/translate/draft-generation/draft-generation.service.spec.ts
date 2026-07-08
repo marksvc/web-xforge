@@ -1,4 +1,4 @@
-import { HttpStatusCode } from '@angular/common/http';
+import { HttpErrorResponse, HttpStatusCode } from '@angular/common/http';
 import { HttpTestingController } from '@angular/common/http/testing';
 import { fakeAsync, TestBed, tick } from '@angular/core/testing';
 import { Canon } from '@sillsdev/scripture';
@@ -14,6 +14,7 @@ import { DeltaOperation } from 'rich-text';
 import { of } from 'rxjs';
 import { first } from 'rxjs/operators';
 import { anything, mock, verify } from 'ts-mockito';
+import { MockConsole } from 'xforge-common/mock-console';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { provideTestOnlineStatus } from 'xforge-common/test-online-status-providers';
@@ -25,6 +26,7 @@ import { BuildDto, ServalBuildAdditionalInfo } from '../../machine-api/build-dto
 import { BuildStates } from '../../machine-api/build-states';
 import { MACHINE_API_BASE_URL } from '../../machine-api/http-client';
 import { DraftGenerationBuildStatus, ServalBuildReportDto } from '../../serval-administration/serval-build-report';
+import { BuildConfidences } from './build-confidences/build-confidences';
 import { BuildConfig } from './draft-generation';
 import { DraftGenerationService } from './draft-generation.service';
 
@@ -32,6 +34,7 @@ describe('DraftGenerationService', () => {
   let service: DraftGenerationService;
   let httpTestingController: HttpTestingController;
   const mockNoticeService = mock(NoticeService);
+  const mockedConsole: MockConsole = MockConsole.install();
   let testOnlineStatusService: TestOnlineStatusService;
 
   configureTestingModule(() => ({
@@ -44,6 +47,13 @@ describe('DraftGenerationService', () => {
   }));
 
   const projectId = 'testProjectId';
+  const buildId = 'testBuildId';
+  const buildConfidences: BuildConfidences = {
+    projectId,
+    buildId,
+    bookConfidences: [],
+    chapterConfidences: []
+  };
   const buildConfig: BuildConfig = {
     projectId,
     trainingDataFiles: [],
@@ -54,7 +64,7 @@ describe('DraftGenerationService', () => {
     sendEmailOnBuildFinished: false
   };
   const buildDto: BuildDto = {
-    id: 'testId',
+    id: buildId,
     href: 'testHref',
     revision: 0,
     engine: {
@@ -137,6 +147,101 @@ describe('DraftGenerationService', () => {
         .subscribe(result => {
           expect(result).toBeUndefined();
         });
+      tick();
+    }));
+  });
+
+  describe('getBuildConfidences', () => {
+    it('should get build confidences and return an observable of BuildConfidences', fakeAsync(() => {
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toEqual(buildConfidences);
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/id:${projectId}.${buildId}/confidences`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(buildConfidences);
+      tick();
+    }));
+
+    it('should return undefined if no confidence values are available for the build', fakeAsync(() => {
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toBeUndefined();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/id:${projectId}.${buildId}/confidences`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.NoContent, statusText: 'No Content' });
+      tick();
+    }));
+
+    it('should return undefined if offline', fakeAsync(() => {
+      testOnlineStatusService.setIsOnline(false);
+
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toBeUndefined();
+      });
+      tick();
+    }));
+
+    it('should return undefined and not show error when server returns 403', fakeAsync(() => {
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toBeUndefined();
+        verify(mockNoticeService.showError(anything())).never();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/id:${projectId}.${buildId}/confidences`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.Forbidden, statusText: 'Forbidden' });
+      tick();
+    }));
+
+    it('should return undefined and not show error when server returns 404', fakeAsync(() => {
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toBeUndefined();
+        verify(mockNoticeService.showError(anything())).never();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/id:${projectId}.${buildId}/confidences`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.NotFound, statusText: 'Not Found' });
+      tick();
+    }));
+
+    it('should return undefined and show error when server returns 500', fakeAsync(() => {
+      // SUT
+      service.getBuildConfidences(projectId, buildId).subscribe(result => {
+        expect(result).toBeUndefined();
+        verify(mockNoticeService.showError(anything())).once();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/id:${projectId}.${buildId}/confidences`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.InternalServerError, statusText: 'Server Error' });
       tick();
     }));
   });
@@ -352,7 +457,8 @@ describe('DraftGenerationService', () => {
       problems: [],
       draftGenerationRequestId: undefined,
       requesterSFUserId: undefined,
-      status: DraftGenerationBuildStatus.UserRequested
+      status: DraftGenerationBuildStatus.UserRequested,
+      buildConfidences: undefined
     };
 
     it('should request builds', fakeAsync(() => {
@@ -379,6 +485,48 @@ describe('DraftGenerationService', () => {
       service.getBuildsSince(sinceDate).subscribe(result => {
         expect(result).toBeUndefined();
       });
+      tick();
+    }));
+
+    it('should show error notice and return undefined for a 403 error', fakeAsync(() => {
+      const sinceDate = new Date('2025-01-01T00:00:00.000Z');
+      mockedConsole.reset();
+      mockedConsole.expectAndHide(/403 Forbidden/);
+
+      // SUT
+      service.getBuildsSince(sinceDate).subscribe(result => {
+        expect(result).toBeUndefined();
+        verify(mockNoticeService.showError(anything())).once();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/since:${sinceDate.toISOString()}`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.Forbidden, statusText: 'Forbidden' });
+      tick();
+      mockedConsole.verify();
+      mockedConsole.reset();
+    }));
+
+    it('should return undefined and not show error notice for a 404 error', fakeAsync(() => {
+      const sinceDate = new Date('2025-01-01T00:00:00.000Z');
+
+      // SUT
+      service.getBuildsSince(sinceDate).subscribe(result => {
+        expect(result).toBeUndefined();
+        verify(mockNoticeService.showError(anything())).never();
+      });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(
+        `${MACHINE_API_BASE_URL}translation/builds/since:${sinceDate.toISOString()}`
+      );
+      expect(req.request.method).toEqual('GET');
+      req.flush(null, { status: HttpStatusCode.NotFound, statusText: 'Not Found' });
       tick();
     }));
   });
@@ -449,6 +597,97 @@ describe('DraftGenerationService', () => {
       expect(req.request.method).toEqual('POST');
       expect(req.request.body).toEqual(buildConfig);
       req.flush(buildDto);
+      tick();
+    }));
+
+    it('should fail on a Serval outage error', fakeAsync(() => {
+      const spyGetBuildProgress = spyOn(service, 'getBuildProgress').and.returnValue(of(undefined));
+
+      // SUT
+      service
+        .startBuildOrGetActiveBuild(buildConfig)
+        .pipe(first())
+        .subscribe(result => {
+          expect(result).toBeUndefined();
+          verify(mockNoticeService.showError(anything())).once();
+          expect(spyGetBuildProgress).toHaveBeenCalledWith(projectId);
+        });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(`${MACHINE_API_BASE_URL}translation/pretranslations`);
+      expect(req.request.method).toEqual('POST');
+      expect(req.request.body).toEqual(buildConfig);
+      req.flush(null, { status: HttpStatusCode.ServiceUnavailable, statusText: 'Serval Down' });
+      tick();
+    }));
+
+    it('should fail on a rate limit error', fakeAsync(() => {
+      const spyGetBuildProgress = spyOn(service, 'getBuildProgress').and.returnValue(of(undefined));
+
+      // SUT
+      service
+        .startBuildOrGetActiveBuild(buildConfig)
+        .pipe(first())
+        .subscribe(result => {
+          expect(result).toBeUndefined();
+          verify(mockNoticeService.showError(anything())).once();
+          expect(spyGetBuildProgress).toHaveBeenCalledWith(projectId);
+        });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(`${MACHINE_API_BASE_URL}translation/pretranslations`);
+      expect(req.request.method).toEqual('POST');
+      expect(req.request.body).toEqual(buildConfig);
+      req.flush(null, { status: HttpStatusCode.TooManyRequests, statusText: 'Too many requests' });
+      tick();
+    }));
+
+    it('should fail on an forbidden error', fakeAsync(() => {
+      const spyGetBuildProgress = spyOn(service, 'getBuildProgress').and.returnValue(of(undefined));
+
+      // SUT
+      service
+        .startBuildOrGetActiveBuild(buildConfig)
+        .pipe(first())
+        .subscribe(result => {
+          expect(result).toBeUndefined();
+          verify(mockNoticeService.showError(anything())).never();
+          expect(spyGetBuildProgress).toHaveBeenCalledWith(projectId);
+        });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(`${MACHINE_API_BASE_URL}translation/pretranslations`);
+      expect(req.request.method).toEqual('POST');
+      expect(req.request.body).toEqual(buildConfig);
+      req.flush(null, { status: HttpStatusCode.Forbidden, statusText: 'Forbidden' });
+      tick();
+    }));
+
+    it('should rethrow an unauthorized error', fakeAsync(() => {
+      const spyGetBuildProgress = spyOn(service, 'getBuildProgress').and.returnValue(of(undefined));
+
+      // SUT
+      service
+        .startBuildOrGetActiveBuild(buildConfig)
+        .pipe(first())
+        .subscribe({
+          next: () => fail('Expected an error'),
+          error: (err: HttpErrorResponse) => {
+            expect(err.status).toBe(HttpStatusCode.Unauthorized);
+            verify(mockNoticeService.showError(anything())).never();
+            expect(spyGetBuildProgress).toHaveBeenCalledWith(projectId);
+          }
+        });
+      tick();
+
+      // Setup the HTTP request
+      const req = httpTestingController.expectOne(`${MACHINE_API_BASE_URL}translation/pretranslations`);
+      expect(req.request.method).toEqual('POST');
+      expect(req.request.body).toEqual(buildConfig);
+      req.flush(null, { status: HttpStatusCode.Unauthorized, statusText: 'Unauthorized' });
       tick();
     }));
 

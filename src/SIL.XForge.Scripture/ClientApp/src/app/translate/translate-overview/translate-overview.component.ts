@@ -31,6 +31,7 @@ import { DonutChartComponent } from 'xforge-common/donut-chart/donut-chart.compo
 import { I18nService } from 'xforge-common/i18n.service';
 import { L10nNumberPipe } from 'xforge-common/l10n-number.pipe';
 import { L10nPercentPipe } from 'xforge-common/l10n-percent.pipe';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { RouterLinkDirective } from 'xforge-common/router-link.directive';
@@ -43,6 +44,7 @@ import { RemoteTranslationEngine } from '../../machine-api/remote-translation-en
 import { NoticeComponent } from '../../shared/notice/notice.component';
 import { BookProgress, ProgressService, ProjectProgress } from '../../shared/progress-service/progress.service';
 import { FontUnsupportedMessageComponent } from '../font-unsupported-message/font-unsupported-message.component';
+import { SmtRetirementNoticeComponent } from '../smt-retirement-notice/smt-retirement-notice.component';
 import { TrainingProgressComponent } from '../training-progress/training-progress.component';
 const ENGINE_QUALITY_STAR_COUNT = 3;
 const TEXT_PATH_TEMPLATE = obj<SFProject>().pathTemplate(p => p.texts[ANY_INDEX]);
@@ -73,6 +75,7 @@ const TEXT_PATH_TEMPLATE = obj<SFProject>().pathTemplate(p => p.texts[ANY_INDEX]
     MatCardActions,
     MatButton,
     TrainingProgressComponent,
+    SmtRetirementNoticeComponent,
     NoticeComponent,
     L10nNumberPipe,
     L10nPercentPipe
@@ -86,7 +89,6 @@ export class TranslateOverviewComponent extends DataLoadingComponent implements 
   engineConfidence: number = 0;
   trainedSegmentCount: number = 0;
   projectProgress?: ProjectProgress;
-
   private trainingSub?: Subscription;
   private translationEngine?: RemoteTranslationEngine;
   private projectDoc?: SFProjectProfileDoc;
@@ -139,6 +141,14 @@ export class TranslateOverviewComponent extends DataLoadingComponent implements 
     return this.projectDoc?.id;
   }
 
+  get isPTUser(): boolean {
+    return isParatextRole(this.projectDoc?.data?.userRoles[this.userService.currentUserId]);
+  }
+
+  get hasMinimumSegmentsToTrainStatisticalEngine(): boolean {
+    return (this.projectProgress?.translatedVerseSegments ?? 0) >= 10;
+  }
+
   ngOnInit(): void {
     this.activatedRoute.params
       .pipe(
@@ -146,7 +156,10 @@ export class TranslateOverviewComponent extends DataLoadingComponent implements 
         quietTakeUntilDestroyed(this.destroyRef)
       )
       .subscribe(async projectId => {
-        this.projectDoc = await this.projectService.getProfile(projectId);
+        this.projectDoc = await this.projectService.getProfile(
+          projectId,
+          new DocSubscription('TranslateOverviewComponent', this.destroyRef)
+        );
 
         // Update the overview now if we are online, or when we are next online
         void this.onlineStatusService.online.then(async () => {
@@ -220,10 +233,6 @@ export class TranslateOverviewComponent extends DataLoadingComponent implements 
     return this.i18n.localizeBook(bookNum);
   }
 
-  get hasMinimumSegmentsToTrainStatisticalEngine(): boolean {
-    return (this.projectProgress?.translatedVerseSegments ?? 0) >= 10;
-  }
-
   bookTranslatedSegments(bookProgress: BookProgress): number {
     return bookProgress.verseSegments - bookProgress.blankVerseSegments;
   }
@@ -241,10 +250,6 @@ export class TranslateOverviewComponent extends DataLoadingComponent implements 
 
   getBookId(text: TextInfo): string {
     return Canon.bookNumberToId(text.bookNum);
-  }
-
-  get isPTUser(): boolean {
-    return isParatextRole(this.projectDoc?.data?.userRoles[this.userService.currentUserId]);
   }
 
   private setupTranslationEngine(): void {

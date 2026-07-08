@@ -1,11 +1,11 @@
 #!/usr/bin/env -S bash -c '"$(dirname "$0")"/node_modules/.bin/ts-node "$(dirname "$0")/$(basename "$0")" "$@"'
-// The above causes the local ts-node to be used even if run from another directory. Setup: npm ci
+// The above causes the local ts-node to be used even if run from another directory. Setup: pnpm ci
 //
 // Parse Version
 //
 // Parses a version string to determine what feature flags are enabled.
 //
-// This script needs ts-node and must be run from the containing directory. Setup: npm ci
+// This script needs ts-node and must be run from the containing directory. Setup: pnpm ci
 // Usage info: ./parse-version.ts --help
 // Examples:
 //   Parse a version string: ./parse-version.ts v9.9.9-123
@@ -33,16 +33,16 @@ class ParseVersion {
     'Stillness (non-distracting progress indicators)',
     'Use In-Process Machine for Suggestions',
     'Use Serval for Suggestions',
-    'Use Echo for Pre-Translation Drafting',
+    'Allow Echo for Pre-Translation Drafting',
     'Allow Fast Pre-Translation Training',
     'Upload Paratext Zip Files for Pre-Translation Drafting',
     'Allow mixing in an additional training source',
     'Updated Learning Rate For Serval',
-    'Dark Mode',
+    'Dark mode',
     'Enable Lynx insights',
     'Preview new draft history interface',
     'USFM Format',
-    'Show in-app draft signup form instead of external link'
+    'Show in-app onboarding form instead of external link'
   ];
 
   constructor() {

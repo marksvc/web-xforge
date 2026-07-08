@@ -26,8 +26,8 @@ import { TranslocoModule } from '@ngneat/transloco';
 import { TranslocoMarkupModule } from 'ngx-transloco-markup';
 import { Subject, takeUntil } from 'rxjs';
 import { ActivatedProjectService } from 'xforge-common/activated-project.service';
-import { FeatureFlagService } from 'xforge-common/feature-flags/feature-flag.service';
 import { I18nService } from 'xforge-common/i18n.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { UserService } from 'xforge-common/user.service';
 import { quietTakeUntilDestroyed } from 'xforge-common/util/rxjs-util';
 import { SFProjectProfileDoc } from '../../../../core/models/sf-project-profile-doc';
@@ -35,6 +35,7 @@ import { PermissionsService } from '../../../../core/permissions.service';
 import { SFProjectService } from '../../../../core/sf-project.service';
 import { BuildDto } from '../../../../machine-api/build-dto';
 import { BuildStates } from '../../../../machine-api/build-states';
+import { NoticeComponent } from '../../../../shared/notice/notice.component';
 import { booksFromScriptureRange } from '../../../../shared/utils';
 import { RIGHT_TO_LEFT_MARK } from '../../../../shared/verse-utils';
 import { DraftDownloadButtonComponent } from '../../draft-download-button/draft-download-button.component';
@@ -93,6 +94,7 @@ interface SourceInfo {
     MatHeaderRowDef,
     MatRow,
     MatRowDef,
+    NoticeComponent,
     RouterLink,
     TranslocoModule,
     TranslocoMarkupModule
@@ -100,6 +102,11 @@ interface SourceInfo {
   templateUrl: './draft-history-entry.component.html',
   styleUrl: './draft-history-entry.component.scss'
 })
+/**
+ * Displays a single draft generation build entry within the draft history list. Shows information about
+ * the build and provides actions like downloading or importing the draft.
+ * Used as a repeated item inside DraftHistoryListComponent on the draft generation page.
+ */
 export class DraftHistoryEntryComponent {
   private _entry?: BuildDto;
   private entryChanged: Subject<void> = new Subject<void>();
@@ -116,11 +123,16 @@ export class DraftHistoryEntryComponent {
     // Get the user who requested the build
     this._buildRequestedByUserName = undefined;
     if (this._entry?.additionalInfo?.requestedByUserId != null) {
-      void this.userService.getProfile(this._entry.additionalInfo.requestedByUserId).then(user => {
-        if (user.data != null) {
-          this._buildRequestedByUserName = user.data.displayName;
-        }
-      });
+      void this.userService
+        .getProfile(
+          this._entry.additionalInfo.requestedByUserId,
+          new DocSubscription('DraftHistoryEntry', this.destroyRef)
+        )
+        .then(user => {
+          if (user.data != null) {
+            this._buildRequestedByUserName = user.data.displayName;
+          }
+        });
     }
 
     // Clear the data for the table
@@ -320,9 +332,10 @@ export class DraftHistoryEntryComponent {
 
   readonly columnsToDisplay: string[] = ['scriptureRange', 'source', 'target'];
 
-  private readonly showSelectFormatNoticeExpireDate = new Date('2025-12-01T12:00:00.000Z');
+  private readonly showPerChapterRemarksNoticeExpireDate: Date = new Date('2026-12-31T12:00:00.000Z');
 
-  readonly timeframeForSelectFormatNotice: boolean = Date.now() < this.showSelectFormatNoticeExpireDate.getTime();
+  readonly timeframeForPerChapterRemarksNotice: boolean =
+    Date.now() < this.showPerChapterRemarksNoticeExpireDate.getTime();
 
   constructor(
     readonly i18n: I18nService,
@@ -330,7 +343,6 @@ export class DraftHistoryEntryComponent {
     private readonly userService: UserService,
     private readonly trainingDataService: TrainingDataService,
     private readonly activatedProjectService: ActivatedProjectService,
-    readonly featureFlags: FeatureFlagService,
     protected readonly draftOptionsService: DraftOptionsService,
     private readonly permissionsService: PermissionsService,
     private readonly destroyRef: DestroyRef,
@@ -340,6 +352,19 @@ export class DraftHistoryEntryComponent {
   formatDate(date?: string): string {
     const formattedDate = date == null ? '' : this.i18n.formatDate(new Date(date));
     return formattedDate.indexOf(RIGHT_TO_LEFT_MARK) !== -1 ? RIGHT_TO_LEFT_MARK + formattedDate : formattedDate;
+  }
+
+  versionIsAtLeast(version: string | undefined, isAtLeast: string): boolean {
+    const parse = (v: string | undefined): [number, number] => {
+      const match = v?.match(/^(\d+)\.(\d+)/);
+      if (!match) return [0, 0];
+      return [Number(match[1]), Number(match[2])];
+    };
+
+    const [major1, minor1] = parse(version);
+    const [major2, minor2] = parse(isAtLeast);
+
+    return major1 !== major2 ? major1 > major2 : minor1 >= minor2;
   }
 
   getStatus(state: BuildStates): { icons: string; text: string; color: string } {
@@ -374,14 +399,20 @@ export class DraftHistoryEntryComponent {
     let target: SFProjectProfileDoc | undefined = undefined;
     let draftSources: DraftSourcesAsTranslateSourceArrays | undefined;
     if (targetId != null) {
-      target = await this.projectService.getProfile(targetId);
+      target = await this.projectService.getProfile(
+        targetId,
+        new DocSubscription('DraftHistoryEntry', this.destroyRef)
+      );
       if (target?.data != null) {
         draftSources = projectToDraftSources(target.data);
       }
     }
     let source: SourceInfo | undefined;
     if (await this.permissionsService.isUserOnProject(sourceId)) {
-      const translationSource: SFProjectProfileDoc | undefined = await this.projectService.getProfile(sourceId);
+      const translationSource: SFProjectProfileDoc | undefined = await this.projectService.getProfile(
+        sourceId,
+        new DocSubscription('DraftHistoryEntry', this.destroyRef)
+      );
       source = {
         projectRef: sourceId,
         shortName: translationSource?.data?.shortName,

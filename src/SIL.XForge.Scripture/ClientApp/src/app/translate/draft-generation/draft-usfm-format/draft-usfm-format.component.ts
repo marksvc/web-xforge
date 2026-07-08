@@ -12,28 +12,18 @@ import { Canon } from '@sillsdev/scripture';
 import { TranslocoMarkupModule } from 'ngx-transloco-markup';
 import { Delta } from 'quill';
 import { SFProjectProfile } from 'realtime-server/lib/esm/scriptureforge/models/sf-project';
-import { TextInfo } from 'realtime-server/lib/esm/scriptureforge/models/text-info';
 import {
   DraftUsfmConfig,
   ParagraphBreakFormat,
   QuoteFormat
 } from 'realtime-server/lib/esm/scriptureforge/models/translate-config';
 import { DeltaOperation } from 'rich-text';
-import {
-  BehaviorSubject,
-  combineLatest,
-  EMPTY,
-  first,
-  firstValueFrom,
-  map,
-  Observable,
-  Subject,
-  switchMap
-} from 'rxjs';
+import { BehaviorSubject, combineLatest, first, firstValueFrom, map, Observable, Subject, switchMap } from 'rxjs';
 import { ActivatedProjectService } from 'xforge-common/activated-project.service';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
 import { DialogService } from 'xforge-common/dialog.service';
 import { I18nService } from 'xforge-common/i18n.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { UserService } from 'xforge-common/user.service';
@@ -46,7 +36,7 @@ import { BookChapterChooserComponent } from '../../../shared/book-chapter-choose
 import { NoticeComponent } from '../../../shared/notice/notice.component';
 import { ConfirmOnLeave } from '../../../shared/project-router.guard';
 import { TextComponent } from '../../../shared/text/text.component';
-import { projectLabel } from '../../../shared/utils';
+import { booksFromScriptureRange, projectLabel } from '../../../shared/utils';
 import { DraftGenerationService } from '../draft-generation.service';
 import { DraftHandlingService } from '../draft-handling.service';
 import { DraftSourcesAsArrays } from '../draft-source';
@@ -168,10 +158,9 @@ export class DraftUsfmFormatComponent extends DataLoadingComponent implements Af
         const projectDoc = this.activatedProjectService.projectDoc;
         if (projectDoc?.data == null) return;
         this.setUsfmConfig(projectDoc.data.translateConfig.draftConfig.usfmConfig);
-        const texts: TextInfo[] = projectDoc.data.texts;
-        this.booksWithDrafts = texts
-          .filter(t => this.projectService.hasDraft(projectDoc.data, t.bookNum, undefined, true))
-          .map(t => t.bookNum);
+        this.booksWithDrafts = booksFromScriptureRange(
+          projectDoc.data.translateConfig.draftConfig.currentScriptureRange
+        );
 
         if (this.booksWithDrafts.length === 0) return;
         this.loadingStarted();
@@ -184,26 +173,33 @@ export class DraftUsfmFormatComponent extends DataLoadingComponent implements Af
         if (params['chapter'] !== undefined) {
           initialChapterNum = Number(params['chapter']);
         }
-        await this.subscribeBookAndChapters(initialBookNum, initialChapterNum);
+        this.chapterNum = initialChapterNum;
+        await this.subscribeBookAndChapters(initialBookNum);
       });
 
     this.updateDraftConfig$
       .pipe(
         quietTakeUntilDestroyed(this.destroyRef),
-        map(config => ({ config, textDocId: this.textDocId })),
-        switchMap(({ config, textDocId }) => {
-          // the textDocId would only be empty if a user unexpectedly navigates to formatting options by URL
-          if (textDocId == null) return EMPTY;
-          return this.draftHandlingService.getBookDraft(textDocId, { config });
-        })
+        map(config => ({ config, textDocId: this.textDocId }))
       )
-      .subscribe(chapterDeltas => {
+      .subscribe(async ({ config, textDocId }) => {
+        // the textDocId would only be empty if a user unexpectedly navigates to formatting options by URL
+        if (textDocId == null) return;
+        const chapterDeltas: Map<string, DeltaOperation[]> = await this.draftHandlingService.getBookDraft(textDocId, {
+          config
+        });
         this.chapterDeltas.clear();
+        this.chaptersWithDrafts = [];
         for (const chapter of chapterDeltas.keys()) {
           const draftDelta: Delta = new Delta(chapterDeltas.get(chapter));
           this.chapterDeltas.set(+chapter, draftDelta.ops);
+          this.chaptersWithDrafts.push(+chapter);
         }
+
         if (this.chapterNum != null) {
+          this.chapterNum = this.chaptersWithDrafts.includes(this.chapterNum)
+            ? this.chapterNum
+            : (this.chaptersWithDrafts[0] ?? this.chapterNum);
           this.setChapterContents(this.chapterNum);
         }
         this.draftText.applyEditorStyles();
@@ -232,11 +228,6 @@ export class DraftUsfmFormatComponent extends DataLoadingComponent implements Af
   close(): void {
     // go back to the draft generation or edit and review page
     this.location.back();
-  }
-
-  reloadText(): void {
-    this.loadingStarted();
-    this.updateDraftConfig$.next(this.currentFormat);
   }
 
   async saveChanges(): Promise<void> {
@@ -271,6 +262,11 @@ export class DraftUsfmFormatComponent extends DataLoadingComponent implements Af
     );
   }
 
+  reloadText(): void {
+    this.loadingStarted();
+    this.updateDraftConfig$.next(this.currentFormat);
+  }
+
   private setUsfmConfig(config?: DraftUsfmConfig): void {
     this.usfmFormatForm.setValue({
       paragraphFormat: config?.paragraphFormat ?? ParagraphBreakFormat.BestGuess,
@@ -296,30 +292,24 @@ export class DraftUsfmFormatComponent extends DataLoadingComponent implements Af
     }
   }
 
-  private async subscribeBookAndChapters(initialBookNum: number, initialChapterNum?: number): Promise<void> {
+  private async subscribeBookAndChapters(initialBookNum: number): Promise<void> {
     const currentUser = await this.userService.getCurrentUser();
     combineLatest([this.draftSources$, this.bookNum$.pipe(filterNullish())])
       .pipe(quietTakeUntilDestroyed(this.destroyRef))
-      .subscribe(async ([source, bookNum]) => {
+      .subscribe(async ([source]) => {
         if (currentUser.data?.sites[environment.siteId].projects.includes(source.draftingSources[0].projectRef)) {
-          this.translateSource ??= (await this.projectService.getProfile(source.draftingSources[0].projectRef)).data;
+          this.translateSource ??= (
+            await this.projectService.getProfile(
+              source.draftingSources[0].projectRef,
+              new DocSubscription('DraftUsfmFormatComponent', this.destroyRef)
+            )
+          ).data;
         }
 
         this.showDraftSourceWarning = this.translateSource == null;
         this.sourceProjectName = projectLabel(source.draftingSources[0]);
-
-        // Determine the chapter to navigate to, using the initial chapter if it exists and no chapter is defined yet
-        // If the user does not have access to the source project, just show the initial chapter, and if null, chapter 1
-        const chapters =
-          this.translateSource?.texts.find(t => t.bookNum === bookNum)?.chapters.map(c => c.number) ?? [];
-        if (chapters.length > 0) {
-          this.chaptersWithDrafts = chapters;
-        } else {
-          this.chaptersWithDrafts = [1];
-          initialChapterNum = 1;
-        }
-        this.chapterNum =
-          this.chapterNum == null ? (initialChapterNum ?? this.chaptersWithDrafts[0]) : this.chaptersWithDrafts[0];
+        // Default the chapter num to 1. This will be updated when we load the drafts and drafted chapters are known
+        if (this.chapterNum == null) this.chapterNum = 1;
         this.reloadText();
       });
 

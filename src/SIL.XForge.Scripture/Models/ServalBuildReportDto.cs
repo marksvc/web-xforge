@@ -34,9 +34,9 @@ public class ServalBuildReportDto
     public BuildReportConfig Config { get; init; } = new();
 
     /// <summary>
-    /// Problems or warnings identified for this build.
+    /// Errors and warnings identified for this build.
     /// </summary>
-    public List<string> Problems { get; init; } = [];
+    public List<BuildReportProblem> Problems { get; init; } = [];
 
     /// <summary>
     /// The SF draft generation request identifier, if one was found.
@@ -53,6 +53,11 @@ public class ServalBuildReportDto
     /// </summary>
     [JsonConverter(typeof(StringEnumConverter))]
     public DraftGenerationBuildStatus Status { get; init; }
+
+    /// <summary>
+    /// The confidence values for the build.
+    /// </summary>
+    public BuildConfidences? BuildConfidences { get; init; }
 }
 
 /// <summary>
@@ -61,6 +66,7 @@ public class ServalBuildReportDto
 public class BuildReportProject
 {
     public string SFProjectId { get; init; } = string.Empty;
+    public string? PTProjectId { get; init; }
     public string? ShortName { get; init; }
     public string? Name { get; init; }
 }

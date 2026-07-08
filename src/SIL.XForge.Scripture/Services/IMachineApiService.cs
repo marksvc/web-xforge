@@ -26,7 +26,13 @@ public interface IMachineApiService
     );
 
     [LogEventMetric(EventScope.Drafting, projectId: nameof(sfProjectId))]
-    Task BuildCompletedAsync(string sfProjectId, string buildId, string buildState, Uri websiteUrl);
+    Task BuildCompletedAsync(
+        string sfProjectId,
+        string buildId,
+        JobState buildState,
+        Uri websiteUrl,
+        CancellationToken cancellationToken
+    );
 
     [LogEventMetric(EventScope.Drafting, nameof(curUserId), nameof(sfProjectId), captureReturnValue: true)]
     Task<string?> CancelPreTranslationBuildAsync(
@@ -34,7 +40,6 @@ public interface IMachineApiService
         string sfProjectId,
         CancellationToken cancellationToken
     );
-    Task ExecuteWebhookAsync(string json, string signature);
     Task<ServalBuildDto?> GetBuildAsync(
         string curUserId,
         string sfProjectId,
@@ -44,7 +49,7 @@ public interface IMachineApiService
         bool isServalAdmin,
         CancellationToken cancellationToken
     );
-    Task<TranslationBuild> GetRawBuildAsync(
+    Task<TranslationBuild?> GetRawBuildAsync(
         string curUserId,
         string sfProjectId,
         string buildId,
@@ -74,6 +79,13 @@ public interface IMachineApiService
         bool isServalAdmin,
         CancellationToken cancellationToken
     );
+    Task<BuildConfidences?> GetBuildConfidencesAsync(
+        string curUserId,
+        string sfProjectId,
+        string buildId,
+        bool isServalAdmin,
+        CancellationToken cancellationToken
+    );
     Task<ServalEngineDto> GetEngineAsync(string curUserId, string sfProjectId, CancellationToken cancellationToken);
     Task<TranslationEngine?> GetRawEngineAsync(
         string curUserId,
@@ -92,13 +104,6 @@ public interface IMachineApiService
         string curUserId,
         string sfProjectId,
         bool isServalAdmin,
-        CancellationToken cancellationToken
-    );
-    Task<PreTranslationDto> GetPreTranslationAsync(
-        string curUserId,
-        string sfProjectId,
-        int bookNum,
-        int chapterNum,
         CancellationToken cancellationToken
     );
     Task<ServalBuildDto?> GetQueuedStateAsync(
@@ -166,6 +171,13 @@ public interface IMachineApiService
         CancellationToken cancellationToken
     );
     Task<LanguageDto> IsLanguageSupportedAsync(string languageCode, CancellationToken cancellationToken);
+
+    Task ProcessBuildAsync(
+        string translationEngineId,
+        string buildId,
+        JobState buildState,
+        CancellationToken cancellationToken
+    );
 
     [Mutex]
     [LogEventMetric(EventScope.Drafting, projectId: nameof(sfProjectId), captureReturnValue: true)]

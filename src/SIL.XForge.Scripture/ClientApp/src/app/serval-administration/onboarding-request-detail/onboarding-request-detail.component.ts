@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit } from '@angular/core';
+import { Component, DestroyRef, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCard, MatCardContent, MatCardHeader, MatCardTitle } from '@angular/material/card';
@@ -13,6 +13,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
+import { MatSelectModule } from '@angular/material/select';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { ActivatedRoute, Router } from '@angular/router';
 import { saveAs } from 'file-saver';
@@ -21,26 +22,38 @@ import { ProjectType } from 'realtime-server/lib/esm/scriptureforge/models/trans
 import { catchError, lastValueFrom, of, throwError } from 'rxjs';
 import { DataLoadingComponent } from 'xforge-common/data-loading-component';
 import { DialogService } from 'xforge-common/dialog.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OwnerComponent } from 'xforge-common/owner/owner.component';
 import { RouterLinkDirective } from 'xforge-common/router-link.directive';
-import { isPopulatedString } from '../../../type-utils';
+import { UserService } from 'xforge-common/user.service';
+import { isPopulatedString, notNull } from '../../../type-utils';
 import { SFProjectProfileDoc } from '../../core/models/sf-project-profile-doc';
 import { ParatextService } from '../../core/paratext.service';
+import { SFProjectService } from '../../core/sf-project.service';
 import { DevOnlyComponent } from '../../shared/dev-only/dev-only.component';
 import { JsonViewerComponent } from '../../shared/json-viewer/json-viewer.component';
 import { MobileNotSupportedComponent } from '../../shared/mobile-not-supported/mobile-not-supported.component';
 import { NoticeComponent } from '../../shared/notice/notice.component';
 import { projectLabel } from '../../shared/utils';
-import { normalizeLanguageCodeToISO639_3 } from '../../translate/draft-generation/draft-utils';
+import { draftingEnabled, normalizeLanguageCodeToISO639_3 } from '../../translate/draft-generation/draft-utils';
 import {
-  DraftingSignupFormData,
+  ONBOARDING_REQUEST_RESOLUTION_OPTIONS,
   OnboardingRequest,
+  OnboardingRequestFormData,
   OnboardingRequestResolutionKey,
   OnboardingRequestResolutionMetadata,
   OnboardingRequestService
 } from '../../translate/draft-generation/onboarding-request.service';
+import { OnboardingRequestAssigneeSelectComponent } from '../onboarding-request-assignee-select/onboarding-request-assignee-select.component';
 import { ServalAdministrationService } from '../serval-administration.service';
+import {
+  ApproveRequestDialogComponent,
+  ApproveRequestDialogData,
+  ApproveRequestDialogResult,
+  BackTranslationInfo,
+  SourceOption
+} from './approve-request-dialog/approve-request-dialog.component';
 import { formatBookListForSILNLP } from './draft-request-detail-utils';
 
 /**
@@ -52,6 +65,7 @@ import { formatBookListForSILNLP } from './draft-request-detail-utils';
   templateUrl: './onboarding-request-detail.component.html',
   styleUrls: ['./onboarding-request-detail.component.scss'],
   imports: [
+    OnboardingRequestAssigneeSelectComponent,
     CommonModule,
     FormsModule,
     OwnerComponent,
@@ -73,7 +87,8 @@ import { formatBookListForSILNLP } from './draft-request-detail-utils';
     MatInputModule,
     MobileNotSupportedComponent,
     NoticeComponent,
-    MatTooltipModule
+    MatTooltipModule,
+    MatSelectModule
   ]
 })
 export class OnboardingRequestDetailComponent extends DataLoadingComponent implements OnInit {
@@ -84,16 +99,22 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
   projectNames: Map<string, string> = new Map();
   projectIds: Map<string, string> = new Map(); // Maps Paratext ID to SF project ID
   projectShortNames: Map<string, string> = new Map(); // Maps Paratext ID to project short name
+  loadingMessage: string = '';
   newCommentText: string = '';
   isAddingComment: boolean = false;
+  resolutionOptions = ONBOARDING_REQUEST_RESOLUTION_OPTIONS;
+  existingAssigneeIds: string[] = [];
 
   constructor(
     private readonly route: ActivatedRoute,
     private readonly router: Router,
     private readonly servalAdministrationService: ServalAdministrationService,
-    private readonly onboardingRequestService: OnboardingRequestService,
+    readonly onboardingRequestService: OnboardingRequestService,
     private readonly dialogService: DialogService,
-    protected readonly noticeService: NoticeService
+    protected readonly userService: UserService,
+    private readonly projectService: SFProjectService,
+    protected readonly noticeService: NoticeService,
+    private readonly destroyRef: DestroyRef
   ) {
     super(noticeService, 'OnboardingRequestDetailComponent');
   }
@@ -111,11 +132,26 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
   private async loadRequest(requestId: string): Promise<void> {
     this.loadingStarted();
     try {
+      void this.loadExistingAssignees();
       this.request = await this.onboardingRequestService.getRequestById(requestId);
       await this.loadProjectNames();
     } finally {
       this.loadingFinished();
     }
+  }
+
+  async loadExistingAssignees(): Promise<void> {
+    this.existingAssigneeIds = await this.onboardingRequestService.getCurrentlyAssignedUserIds();
+  }
+
+  async onAssigneeChange(newAssigneeId: string): Promise<void> {
+    if (this.request == null) return;
+    this.request = await this.onboardingRequestService.setAssignee(this.request.id, newAssigneeId);
+  }
+
+  async onResolutionChange(newResolution: OnboardingRequestResolutionKey | null): Promise<void> {
+    if (this.request == null) return;
+    this.request = await this.onboardingRequestService.setResolution(this.request.id, newResolution);
   }
 
   private async loadProjectNames(): Promise<void> {
@@ -124,7 +160,10 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
     }
 
     // Load the main project (submission.projectId is an SF project ID)
-    this.mainProjectDoc = await this.servalAdministrationService.get(this.request.submission.projectId);
+    this.mainProjectDoc = await this.servalAdministrationService.subscribe(
+      this.request.submission.projectId,
+      new DocSubscription('OnboardingRequestDetailComponent', this.destroyRef)
+    );
     if (this.mainProjectDoc?.data != null) {
       this.projectDocs.set(this.request.submission.projectId, this.mainProjectDoc);
       this.projectNames.set(this.request.submission.projectId, projectLabel(this.mainProjectDoc.data));
@@ -147,7 +186,10 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
 
     // Load each form data project's name and ID by querying by paratextId
     for (const paratextId of paratextIds) {
-      const projectDoc = await this.servalAdministrationService.getByParatextId(paratextId);
+      const projectDoc = await this.servalAdministrationService.getByParatextId(
+        paratextId,
+        new DocSubscription('OnboardingRequestDetailComponent', this.destroyRef)
+      );
       if (projectDoc?.data != null) {
         this.projectDocs.set(paratextId, projectDoc);
         this.projectNames.set(paratextId, projectLabel(projectDoc.data));
@@ -184,8 +226,15 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
     this.loadingStarted();
 
     // Get the project to retrieve its shortName
-    const projectDoc = await this.servalAdministrationService.get(id);
-    if (projectDoc?.data?.shortName == null) {
+    const projectDocSubscription = new DocSubscription('OnboardingRequestDetailComponent.downloadProject');
+    let shortName: string | undefined;
+    try {
+      const projectDoc = await this.servalAdministrationService.subscribe(id, projectDocSubscription);
+      shortName = projectDoc?.data?.shortName;
+    } finally {
+      projectDocSubscription.unsubscribe();
+    }
+    if (shortName == null) {
       this.noticeService.showError('Unable to retrieve project information.');
       this.loadingFinished();
       return;
@@ -213,7 +262,7 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
     }
 
     // Use the FileSaver API to download the file with the project's shortName
-    saveAs(blob, projectDoc.data.shortName + '.zip');
+    saveAs(blob, shortName + '.zip');
 
     this.loadingFinished();
   }
@@ -234,9 +283,7 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
     return this.request?.resolution != null && this.request.resolution !== 'unresolved';
   }
 
-  getStatus = this.onboardingRequestService.getStatus;
-
-  get formData(): DraftingSignupFormData {
+  get formData(): OnboardingRequestFormData {
     return this.request!.submission.formData;
   }
 
@@ -381,24 +428,108 @@ export class OnboardingRequestDetailComponent extends DataLoadingComponent imple
   }
 
   async approveRequest(): Promise<void> {
-    const shortName = this.projectShortNames.get(this.request?.submission.projectId ?? '');
-    const result = await this.dialogService.confirm(
-      of(`Mark request as approved and enable drafting on the ${shortName} project?`),
-      of('Approve')
-    );
-    if (result && this.request != null) {
-      this.loadingStarted();
-      try {
-        const request = await this.onboardingRequestService.approveRequest({
-          requestId: this.request.id,
-          sfProjectId: this.request.submission.projectId
-        });
-        this.request = request;
-        this.noticeService.show('Onboarding request approved successfully');
-      } finally {
-        this.loadingFinished();
+    if (this.request == null) return;
+
+    const dialogData = this.buildApproveDialogData();
+    const dialogRef = this.dialogService.openMatDialog<
+      ApproveRequestDialogComponent,
+      ApproveRequestDialogData,
+      ApproveRequestDialogResult
+    >(ApproveRequestDialogComponent, { data: dialogData });
+    const result = await lastValueFrom(dialogRef.afterClosed());
+    if (result == null || this.request == null) return;
+
+    this.loadingStarted();
+    try {
+      this.loadingMessage = 'Configuring drafting sources…';
+      await this.projectService.onlineSetDraftSources(
+        this.request.submission.projectId,
+        [result.draftingSourceParatextId],
+        result.trainingSourceParatextIds
+      );
+      if (result.enableBackTranslationDrafting) {
+        const btParatextId = this.formData.backTranslationProject;
+        const btSfProjectId = btParatextId != null ? this.projectIds.get(btParatextId) : undefined;
+        if (btSfProjectId == null) {
+          throw new Error(
+            `Cannot enable drafting for back translation project: SF project ID not found for Paratext ID "${btParatextId}"`
+          );
+        }
+        const targetParatextId = this.mainProjectDoc!.data!.paratextId;
+        this.loadingMessage = 'Enabling back translation drafting…';
+        await this.projectService.onlineSetDraftSources(btSfProjectId, [targetParatextId], [targetParatextId]);
+        await this.projectService.onlineSetPreTranslate(btSfProjectId, true);
+      }
+      this.loadingMessage = 'Approving request…';
+      const request = await this.onboardingRequestService.approveRequest({
+        requestId: this.request.id,
+        sfProjectId: this.request.submission.projectId
+      });
+      this.request = request;
+      this.noticeService.show('Onboarding request approved successfully');
+    } finally {
+      this.loadingMessage = '';
+      this.loadingFinished();
+    }
+  }
+
+  private buildApproveDialogData(): ApproveRequestDialogData {
+    const onboardingRequestFormData = this.formData;
+    const mainData = this.mainProjectDoc?.data;
+    if (mainData == null) throw new Error('Main project data not loaded');
+
+    const toSourceOption = (paratextId: string): SourceOption | undefined => {
+      const doc = this.projectDocs.get(paratextId);
+      if (doc?.data == null) return undefined;
+      return { paratextId, name: projectLabel(doc.data), languageCode: doc.data.writingSystem.tag };
+    };
+
+    const draftingSourceOptions = [
+      ...new Set(
+        [
+          onboardingRequestFormData.draftingSourceProject,
+          onboardingRequestFormData.sourceProjectA,
+          onboardingRequestFormData.sourceProjectB,
+          onboardingRequestFormData.sourceProjectC
+        ].filter(notNull)
+      )
+    ]
+      .map(toSourceOption)
+      .filter(notNull);
+
+    const btParatextId = onboardingRequestFormData.backTranslationProject;
+    let backTranslation: BackTranslationInfo | undefined;
+    if (btParatextId != null) {
+      const btData = this.projectDocs.get(btParatextId)?.data;
+      if (btData != null) {
+        const btConfig = btData.translateConfig;
+        backTranslation = {
+          paratextId: btParatextId,
+          name: projectLabel(btData),
+          languageCode: btData.writingSystem.tag,
+          draftingAlreadyEnabled: draftingEnabled(btConfig)
+        };
       }
     }
+
+    const trainingSourceOptions =
+      backTranslation != null && !draftingSourceOptions.some(o => o.paratextId === backTranslation.paratextId)
+        ? [...draftingSourceOptions, backTranslation]
+        : draftingSourceOptions;
+
+    const targetProject: SourceOption = {
+      paratextId: mainData.paratextId,
+      name: projectLabel(mainData),
+      languageCode: mainData.writingSystem.tag
+    };
+
+    return {
+      targetProject,
+      draftingSourceOptions,
+      trainingSourceOptions,
+      defaultTrainingSource: onboardingRequestFormData.sourceProjectA,
+      backTranslation
+    };
   }
 
   downloadProjects(): void {

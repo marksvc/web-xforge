@@ -22,12 +22,13 @@ import { SFProjectRole } from 'realtime-server/lib/esm/scriptureforge/models/sf-
 import { NAVIGATOR } from 'xforge-common/browser-globals';
 import { I18nService } from 'xforge-common/i18n.service';
 import { Locale } from 'xforge-common/models/i18n-locale';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { UserDoc } from 'xforge-common/models/user-doc';
 import { NoticeService } from 'xforge-common/notice.service';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { UserService } from 'xforge-common/user.service';
 import { quietTakeUntilDestroyed } from 'xforge-common/util/rxjs-util';
-import { environment } from '../../../environments/environment';
+import { BrandingService } from '../../core/branding.service';
 import { SF_DEFAULT_SHARE_ROLE, SF_DEFAULT_TRANSLATE_SHARE_ROLE } from '../../core/models/sf-project-role-info';
 import { ShareLinkType } from '../../core/models/share-link-type';
 import { SFProjectService } from '../../core/sf-project.service';
@@ -91,13 +92,14 @@ export class ShareDialogComponent extends ShareBaseComponent {
     private readonly noticeService: NoticeService,
     private readonly projectService: SFProjectService,
     private readonly onlineStatusService: OnlineStatusService,
+    private readonly brandingService: BrandingService,
     userService: UserService,
     private destroyRef: DestroyRef
   ) {
     super(userService);
     this.projectId = this.data.projectId;
     void Promise.all([
-      this.projectService.getProfile(this.projectId),
+      this.projectService.getProfile(this.projectId, new DocSubscription('ShareDialogComponent', this.destroyRef)),
       this.projectService.isProjectAdmin(this.projectId, this.userService.currentUserId)
     ]).then(value => {
       this.projectDoc = value[0];
@@ -217,7 +219,7 @@ export class ShareDialogComponent extends ShareBaseComponent {
     const params = {
       inviteName: currentUser.data.displayName,
       projectName: this.projectDoc.data.name,
-      siteName: environment.siteName
+      siteName: this.brandingService.siteName
     };
     this.navigator
       .share({

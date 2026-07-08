@@ -29,7 +29,8 @@ public interface ISFProjectService : IProjectService
         string email,
         string locale,
         string role,
-        Uri websiteUrl
+        Uri websiteUrl,
+        CancellationToken cancellationToken
     );
     Task<string> GetLinkSharingKeyAsync(
         string curUserId,
@@ -95,6 +96,15 @@ public interface ISFProjectService : IProjectService
         QualityEstimationConfig? qualityEstimationConfig
     );
 
+    [LogEventMetric(EventScope.Drafting, nameof(curUserId))]
+    Task SetDraftSourcesAsync(
+        string curUserId,
+        string[] systemRoles,
+        string projectId,
+        IEnumerable<string> draftingSourcesParatextIds,
+        IEnumerable<string> trainingSourcesParatextIds
+    );
+
     Task<string> GetProjectIdFromParatextIdAsync(string[] systemRoles, string paratextId);
 
     Task SetUsfmConfigAsync(string curUserId, string projectId, DraftUsfmConfig config);
@@ -108,4 +118,5 @@ public interface ISFProjectService : IProjectService
     Task SetRoleProjectPermissionsAsync(string curUserId, string projectId, string role, string[] permissions);
     Task SetUserProjectPermissionsAsync(string curUserId, string projectId, string userId, string[] permissions);
     Task<BookProgress[]> GetProjectProgressAsync(string curUserId, string projectId);
+    Task UpdateProjectReferencesAsync(string projectId, ParatextSettings settings);
 }

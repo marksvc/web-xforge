@@ -70,7 +70,15 @@ public class SFProjectServiceTests
         const string role = SFProjectRole.CommunityChecker;
         env.EmailService.ValidateEmail(email).Returns(false);
         Assert.ThrowsAsync<InvalidOperationException>(() =>
-            env.Service.InviteAsync(User01, Project03, email, "en", role, TestEnvironment.WebsiteUrl)
+            env.Service.InviteAsync(
+                User01,
+                Project03,
+                email,
+                "en",
+                role,
+                TestEnvironment.WebsiteUrl,
+                CancellationToken.None
+            )
         );
     }
 
@@ -81,7 +89,15 @@ public class SFProjectServiceTests
         const string email = "newuser@example.com";
         const string role = SFProjectRole.CommunityChecker;
 
-        await env.Service.InviteAsync(User01, Project01, email, "en", role, TestEnvironment.WebsiteUrl);
+        await env.Service.InviteAsync(
+            User01,
+            Project01,
+            email,
+            "en",
+            role,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
         await env
             .EmailService.Received(1)
             .SendEmailAsync(
@@ -90,7 +106,8 @@ public class SFProjectServiceTests
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project01}?sharing=true&shareKey=1234abc")
                     && body.Contains("The project invitation link expires in 14 days")
-                )
+                ),
+                CancellationToken.None
             );
         SFProjectSecret projectSecret = env.ProjectSecrets.Get(Project01);
         Assert.That(projectSecret.ShareKeys.Single(sk => sk.Email == email).ProjectRole, Is.EqualTo(role));
@@ -103,7 +120,15 @@ public class SFProjectServiceTests
         const string email = "newuser@example.com";
         const string role = SFProjectRole.CommunityChecker;
 
-        await env.Service.InviteAsync(User01, Project03, email, "en", role, TestEnvironment.WebsiteUrl);
+        await env.Service.InviteAsync(
+            User01,
+            Project03,
+            email,
+            "en",
+            role,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
         await env
             .EmailService.Received(1)
             .SendEmailAsync(
@@ -112,7 +137,8 @@ public class SFProjectServiceTests
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project03}?sharing=true&shareKey=1234abc")
                     && body.Contains("The project invitation link expires in 14 days")
-                )
+                ),
+                CancellationToken.None
             );
 
         // Code was recorded in database and email address was encoded in ShareKeys
@@ -134,7 +160,8 @@ public class SFProjectServiceTests
             observerEmail,
             "en",
             SFProjectRole.Viewer,
-            TestEnvironment.WebsiteUrl
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
         );
         SFProjectSecret projectSecret = env.ProjectSecrets.Get(Project04);
         Assert.That(
@@ -150,7 +177,8 @@ public class SFProjectServiceTests
                 Arg.Any<string>(),
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project04}?sharing=true&shareKey={observerKey}")
-                )
+                ),
+                CancellationToken.None
             );
 
         const string reviewerEmail = "reviewer@example.com";
@@ -162,7 +190,8 @@ public class SFProjectServiceTests
             reviewerEmail,
             "en",
             SFProjectRole.Commenter,
-            TestEnvironment.WebsiteUrl
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
         );
         projectSecret = env.ProjectSecrets.Get(Project04);
         Assert.That(
@@ -178,7 +207,8 @@ public class SFProjectServiceTests
                 Arg.Any<string>(),
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project04}?sharing=true&shareKey={reviewerKey}")
-                )
+                ),
+                CancellationToken.None
             );
     }
 
@@ -206,7 +236,15 @@ public class SFProjectServiceTests
         );
         Assert.That(invitees[0].Role == initialRole);
 
-        await env.Service.InviteAsync(User01, Project03, email, "en", endingRole, TestEnvironment.WebsiteUrl);
+        await env.Service.InviteAsync(
+            User01,
+            Project03,
+            email,
+            "en",
+            endingRole,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
         // Invitation email was resent but with original code and updated time
         await env
             .EmailService.Received(1)
@@ -215,7 +253,8 @@ public class SFProjectServiceTests
                 Arg.Any<string>(),
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project03}?sharing=true&shareKey=key1111")
-                )
+                ),
+                CancellationToken.None
             );
 
         projectSecret = env.ProjectSecrets.Get(Project03);
@@ -252,7 +291,15 @@ public class SFProjectServiceTests
         );
 
         env.SecurityService.GenerateKey().Returns("newkey");
-        await env.Service.InviteAsync(User01, Project03, email, "en", role, TestEnvironment.WebsiteUrl);
+        await env.Service.InviteAsync(
+            User01,
+            Project03,
+            email,
+            "en",
+            role,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
         // Invitation email was sent with a new code
         await env
             .EmailService.Received(1)
@@ -261,7 +308,8 @@ public class SFProjectServiceTests
                 Arg.Any<string>(),
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project03}?sharing=true&shareKey=newkey")
-                )
+                ),
+                CancellationToken.None
             );
 
         projectSecret = env.ProjectSecrets.Get(Project03);
@@ -280,7 +328,15 @@ public class SFProjectServiceTests
         const string email = "newuser@example.com";
         const string role = SFProjectRole.CommunityChecker;
         // SUT
-        await env.Service.InviteAsync(User02, Project02, email, "en", role, TestEnvironment.WebsiteUrl);
+        await env.Service.InviteAsync(
+            User02,
+            Project02,
+            email,
+            "en",
+            role,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
         await env
             .EmailService.Received(1)
             .SendEmailAsync(
@@ -288,10 +344,65 @@ public class SFProjectServiceTests
                 Arg.Any<string>(),
                 Arg.Is<string>(body =>
                     body.Contains($"http://localhost/projects/{Project02}?sharing=true&shareKey=1234abc")
-                )
+                ),
+                CancellationToken.None
             );
         SFProjectSecret projectSecret = env.ProjectSecrets.Get(Project02);
         Assert.That(projectSecret.ShareKeys.Single(sk => sk.Key == "1234abc").ProjectRole, Is.EqualTo(role));
+    }
+
+    [Test]
+    public async Task InviteAsync_SendsCorrectEmailBody()
+    {
+        var env = new TestEnvironment();
+        const string email = "newuser@example.com";
+        const string role = SFProjectRole.CommunityChecker;
+
+        // Set the inviter name to a value containing HTML to verify it is encoded in the body
+        await env
+            .RealtimeService.GetRepository<User>()
+            .ReplaceAsync(
+                new User
+                {
+                    Id = User01,
+                    Email = "user01@example.com",
+                    ParatextId = "pt-user01",
+                    Name = "User <01>",
+                    Roles = [SystemRole.User],
+                    Sites = new Dictionary<string, Site>
+                    {
+                        {
+                            SiteId,
+                            new Site { Projects = { Project01, Project03, SourceOnly } }
+                        },
+                    },
+                }
+            );
+
+        await env.Service.InviteAsync(
+            User01,
+            Project03,
+            email,
+            "en",
+            role,
+            TestEnvironment.WebsiteUrl,
+            CancellationToken.None
+        );
+
+        const string url = "http://localhost/projects/project03?sharing=true&shareKey=1234abc&locale=en";
+        const string expectedSubject = "You've been invited to the project project03 on xForge";
+        string expectedBody =
+            $"<p>Hello,<p>User &lt;01&gt; invites you to join the project03 project on xForge."
+            + "<p>Just click the link below, choose how to log in, and you will be ready to start."
+            + $"<p><p>To join, go to <a href=\"{url}\">{url}</a><p>"
+            + "The project invitation link expires in 14 days."
+            + "<p>If you are not already a xForge user, then after clicking the link, click <b>Sign Up</b> and do one of the following:"
+            + "<ul><li>Click <b>Sign up with Paratext</b> and follow the instructions to access xForge using an existing Paratext account, or</li>"
+            + "<li>Click <b>Sign up with Google</b> and follow the instructions to access xForge using an existing Google account (such as Gmail), or</li>"
+            + "<li>Click <b>Sign up with Facebook</b> and follow the instructions to access xForge using an existing Facebook account, or</li>"
+            + "<li>Enter your email address and a new password for your xForge account and click Sign up.</li></ul></p><p></p>"
+            + "<p>Regards,<p>The xForge team</p>";
+        await env.EmailService.Received(1).SendEmailAsync(email, expectedSubject, expectedBody, CancellationToken.None);
     }
 
     [Test]
@@ -305,10 +416,13 @@ public class SFProjectServiceTests
                 "newuser@example.com",
                 "en",
                 SFProjectRole.CommunityChecker,
-                TestEnvironment.WebsiteUrl
+                TestEnvironment.WebsiteUrl,
+                CancellationToken.None
             )
         );
-        await env.EmailService.DidNotReceiveWithAnyArgs().SendEmailAsync(default, default, default);
+        await env
+            .EmailService.DidNotReceiveWithAnyArgs()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
     [Test]
@@ -322,7 +436,15 @@ public class SFProjectServiceTests
         Assert.That(userRole, Is.EqualTo(role), "setup - user should already be a project user");
 
         Assert.That(
-            await env.Service.InviteAsync(User01, Project03, email, "en", role, TestEnvironment.WebsiteUrl),
+            await env.Service.InviteAsync(
+                User01,
+                Project03,
+                email,
+                "en",
+                role,
+                TestEnvironment.WebsiteUrl,
+                CancellationToken.None
+            ),
             Is.False
         );
         project = env.GetProject(Project03);
@@ -336,7 +458,9 @@ public class SFProjectServiceTests
         );
 
         // Email should not have been sent
-        await env.EmailService.DidNotReceiveWithAnyArgs().SendEmailAsync(null, default, default);
+        await env
+            .EmailService.DidNotReceiveWithAnyArgs()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
     [Test]
@@ -346,10 +470,26 @@ public class SFProjectServiceTests
         const string email = "newuser@example.com";
         const string role = SFProjectRole.CommunityChecker;
         Assert.DoesNotThrowAsync(() =>
-            env.Service.InviteAsync(User02, Project03, email, "en", role, TestEnvironment.WebsiteUrl)
+            env.Service.InviteAsync(
+                User02,
+                Project03,
+                email,
+                "en",
+                role,
+                TestEnvironment.WebsiteUrl,
+                CancellationToken.None
+            )
         );
         Assert.ThrowsAsync<ForbiddenException>(() =>
-            env.Service.InviteAsync(User03, Project03, email, "en", role, TestEnvironment.WebsiteUrl)
+            env.Service.InviteAsync(
+                User03,
+                Project03,
+                email,
+                "en",
+                role,
+                TestEnvironment.WebsiteUrl,
+                CancellationToken.None
+            )
         );
     }
 
@@ -2400,8 +2540,7 @@ public class SFProjectServiceTests
         await env
             .MachineProjectService.DidNotReceive()
             .AddSmtProjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await env.SyncService.Received().SyncAsync(Arg.Any<SyncConfig>());
-        env.BackgroundJobClient.Received(1).Create(Arg.Any<Job>(), Arg.Any<IState>());
+        await env.SyncService.Received(1).SyncAsync(Arg.Any<SyncConfig>());
 
         // Check that the project was created
         Assert.That(
@@ -2457,8 +2596,7 @@ public class SFProjectServiceTests
         Assert.That(draftingSourceProject.UserRoles, Does.Not.ContainKey(User02));
 
         // Verify that a sync is scheduled
-        await env.SyncService.Received().SyncAsync(Arg.Any<SyncConfig>());
-        env.BackgroundJobClient.Received(1).Create(Arg.Any<Job>(), Arg.Any<IState>());
+        await env.SyncService.Received(1).SyncAsync(Arg.Any<SyncConfig>());
 
         // Verify that the drafting source project was created
         Assert.That(
@@ -2531,8 +2669,7 @@ public class SFProjectServiceTests
         await env
             .MachineProjectService.DidNotReceive()
             .AddSmtProjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await env.SyncService.Received().SyncAsync(Arg.Any<SyncConfig>());
-        env.BackgroundJobClient.Received(1).Create(Arg.Any<Job>(), Arg.Any<IState>());
+        await env.SyncService.Received(1).SyncAsync(Arg.Any<SyncConfig>());
 
         // Check that the project was created
         Assert.That(
@@ -2575,7 +2712,6 @@ public class SFProjectServiceTests
         Assert.That(draftingSourceProject.Name, Is.EqualTo("Resource Needs Sync"));
 
         await env.SyncService.Received(1).SyncAsync(Arg.Any<SyncConfig>());
-        env.BackgroundJobClient.Received().Create(Arg.Any<Job>(), Arg.Any<IState>());
     }
 
     [Test]
@@ -2641,8 +2777,7 @@ public class SFProjectServiceTests
         await env
             .MachineProjectService.DidNotReceive()
             .AddSmtProjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
-        await env.SyncService.Received().SyncAsync(Arg.Any<SyncConfig>());
-        env.BackgroundJobClient.Received(1).Create(Arg.Any<Job>(), Arg.Any<IState>());
+        await env.SyncService.Received(1).SyncAsync(Arg.Any<SyncConfig>());
 
         // Check that the project was created
         Assert.That(
@@ -3955,7 +4090,8 @@ public class SFProjectServiceTests
         project = env.GetProject(Project01);
         Assert.That(
             project.TranslateConfig.DraftConfig.QualityEstimationConfig,
-            Is.EqualTo(qualityEstimationConfig).UsingPropertiesComparer()
+            Is.EqualTo(qualityEstimationConfig)
+                .UsingPropertiesComparer<QualityEstimationConfig>(c => c.Excluding(p => p.DateUpdated))
         );
     }
 
@@ -3995,6 +4131,73 @@ public class SFProjectServiceTests
         // SUT
         Assert.ThrowsAsync<ForbiddenException>(() =>
             env.Service.SetQualityEstimationConfigAsync(User01, [SystemRole.User], Project01, qualityEstimationConfig)
+        );
+    }
+
+    [Test]
+    public void SetDraftSourcesAsync_RequiresServalAdmin()
+    {
+        var env = new TestEnvironment();
+
+        // SUT
+        Assert.ThrowsAsync<ForbiddenException>(() =>
+            env.Service.SetDraftSourcesAsync(
+                User01,
+                [SystemRole.User],
+                Project01,
+                ["paratext_" + Project02],
+                ["paratext_" + Project03]
+            )
+        );
+    }
+
+    [Test]
+    public async Task SetDraftSourcesAsync_UpdatesDraftingAndTrainingSourcesFromDatabase()
+    {
+        var env = new TestEnvironment();
+
+        // SUT — ServalAdmin sets sources by Paratext ID; source projects already exist in the DB
+        await env.Service.SetDraftSourcesAsync(
+            User01,
+            [SystemRole.ServalAdmin],
+            Project01,
+            draftingSourcesParatextIds: ["paratext_" + Project02],
+            trainingSourcesParatextIds: ["paratext_" + Project03]
+        );
+
+        // Verify project document
+        SFProject project = env.GetProject(Project01);
+        Assert.That(project.TranslateConfig.DraftConfig.DraftingSources, Has.Count.EqualTo(1));
+        Assert.That(
+            project.TranslateConfig.DraftConfig.DraftingSources![0].ParatextId,
+            Is.EqualTo("paratext_" + Project02)
+        );
+        Assert.That(project.TranslateConfig.DraftConfig.DraftingSources[0].ProjectRef, Is.EqualTo(Project02));
+        Assert.That(project.TranslateConfig.DraftConfig.TrainingSources, Has.Count.EqualTo(1));
+        Assert.That(
+            project.TranslateConfig.DraftConfig.TrainingSources![0].ParatextId,
+            Is.EqualTo("paratext_" + Project03)
+        );
+        Assert.That(project.TranslateConfig.DraftConfig.TrainingSources[0].ProjectRef, Is.EqualTo(Project03));
+
+        // Verify Paratext credential lookup was never needed
+        _ = env.ParatextService.DidNotReceive().GetProjectsAsync(Arg.Any<UserSecret>());
+    }
+
+    [Test]
+    public void SetDraftSourcesAsync_ThrowsWhenSourceNotInDatabase()
+    {
+        var env = new TestEnvironment();
+
+        // SUT — a Paratext ID that does not correspond to any SFProject in the DB
+        Assert.ThrowsAsync<DataNotFoundException>(() =>
+            env.Service.SetDraftSourcesAsync(
+                User01,
+                [SystemRole.ServalAdmin],
+                Project01,
+                draftingSourcesParatextIds: ["paratext_nonexistent"],
+                trainingSourcesParatextIds: []
+            )
         );
     }
 
@@ -4807,6 +5010,189 @@ public class SFProjectServiceTests
         Assert.ThrowsAsync<ForbiddenException>(() => env.Service.GetProjectProgressAsync(User04, Project01));
     }
 
+    [Test]
+    public async Task UpdateProjectReferencesAsync_NoMatchingSources()
+    {
+        var env = new TestEnvironment();
+
+        // SUT
+        await env.Service.UpdateProjectReferencesAsync(Project01, new ParatextSettings());
+        Assert.That(env.RealtimeService.GetRepository<SFProject>().EntitiesUpdated, Is.False);
+    }
+
+    [Test]
+    public async Task UpdateProjectReferencesAsync_Success()
+    {
+        var env = new TestEnvironment();
+        const string willNotChange = "will_not_change";
+        var paratextSettings = new ParatextSettings
+        {
+            FullName = "new_name",
+            IsRightToLeft = true,
+            LanguageRegion = "new_region",
+            LanguageScript = "new_script",
+            LanguageTag = "new_tag",
+        };
+
+        // Configure every place a source can be used
+        await env
+            .RealtimeService.GetRepository<SFProject>()
+            .UpdateAsync(
+                Project02,
+                u =>
+                    u.Set(
+                        p => p.TranslateConfig.Source,
+                        new TranslateSource
+                        {
+                            ProjectRef = Project01,
+                            ParatextId = willNotChange,
+                            IsRightToLeft = false,
+                            Name = "old_name",
+                            WritingSystem =
+                            {
+                                Region = "old_region",
+                                Script = "old_script",
+                                Tag = "old_tag",
+                            },
+                        }
+                    )
+            );
+        await env
+            .RealtimeService.GetRepository<SFProject>()
+            .UpdateAsync(
+                Project03,
+                u =>
+                    u.Set(
+                        p => p.TranslateConfig.DraftConfig.DraftingSources,
+                        [
+                            new TranslateSource
+                            {
+                                ProjectRef = Project01,
+                                ParatextId = willNotChange,
+                                IsRightToLeft = false,
+                                Name = "old_name",
+                                WritingSystem =
+                                {
+                                    Region = "old_region",
+                                    Script = "old_script",
+                                    Tag = "old_tag",
+                                },
+                            },
+                            new TranslateSource
+                            {
+                                ProjectRef = Project02,
+                                ParatextId = willNotChange,
+                                IsRightToLeft = false,
+                                Name = willNotChange,
+                                WritingSystem =
+                                {
+                                    Region = willNotChange,
+                                    Script = willNotChange,
+                                    Tag = willNotChange,
+                                },
+                            },
+                        ]
+                    )
+            );
+        await env
+            .RealtimeService.GetRepository<SFProject>()
+            .UpdateAsync(
+                Project04,
+                u =>
+                    u.Set(
+                        p => p.TranslateConfig.DraftConfig.TrainingSources,
+                        [
+                            new TranslateSource
+                            {
+                                ProjectRef = Project01,
+                                ParatextId = willNotChange,
+                                IsRightToLeft = false,
+                                Name = "old_name",
+                                WritingSystem =
+                                {
+                                    Region = "old_region",
+                                    Script = "old_script",
+                                    Tag = "old_tag",
+                                },
+                            },
+                            new TranslateSource
+                            {
+                                ProjectRef = Project02,
+                                ParatextId = willNotChange,
+                                IsRightToLeft = false,
+                                Name = willNotChange,
+                                WritingSystem =
+                                {
+                                    Region = willNotChange,
+                                    Script = willNotChange,
+                                    Tag = willNotChange,
+                                },
+                            },
+                        ]
+                    )
+            );
+        env.RealtimeService.GetRepository<SFProject>().EntitiesUpdated = false;
+
+        // SUT
+        await env.Service.UpdateProjectReferencesAsync(Project01, paratextSettings);
+
+        Assert.That(env.RealtimeService.GetRepository<SFProject>().EntitiesUpdated, Is.True);
+        TranslateSource firstSource = env
+            .RealtimeService.GetRepository<SFProject>()
+            .Get(Project02)
+            .TranslateConfig.Source;
+        Assert.That(firstSource.ParatextId, Is.EqualTo(willNotChange));
+        Assert.That(firstSource.Name, Is.EqualTo(paratextSettings.FullName));
+        Assert.That(firstSource.IsRightToLeft, Is.EqualTo(paratextSettings.IsRightToLeft));
+        Assert.That(firstSource.WritingSystem.Region, Is.EqualTo(paratextSettings.LanguageRegion));
+        Assert.That(firstSource.WritingSystem.Script, Is.EqualTo(paratextSettings.LanguageScript));
+        Assert.That(firstSource.WritingSystem.Tag, Is.EqualTo(paratextSettings.LanguageTag));
+
+        TranslateSource secondSource = env
+            .RealtimeService.GetRepository<SFProject>()
+            .Get(Project03)
+            .TranslateConfig.DraftConfig.DraftingSources.Single(s => s.ProjectRef == Project01);
+        Assert.That(secondSource.ParatextId, Is.EqualTo(willNotChange));
+        Assert.That(secondSource.Name, Is.EqualTo(paratextSettings.FullName));
+        Assert.That(secondSource.IsRightToLeft, Is.EqualTo(paratextSettings.IsRightToLeft));
+        Assert.That(secondSource.WritingSystem.Region, Is.EqualTo(paratextSettings.LanguageRegion));
+        Assert.That(secondSource.WritingSystem.Script, Is.EqualTo(paratextSettings.LanguageScript));
+        Assert.That(secondSource.WritingSystem.Tag, Is.EqualTo(paratextSettings.LanguageTag));
+
+        TranslateSource secondUnchangedSource = env
+            .RealtimeService.GetRepository<SFProject>()
+            .Get(Project03)
+            .TranslateConfig.DraftConfig.DraftingSources.Single(s => s.ProjectRef == Project02);
+        Assert.That(secondUnchangedSource.ParatextId, Is.EqualTo(willNotChange));
+        Assert.That(secondUnchangedSource.Name, Is.EqualTo(willNotChange));
+        Assert.That(secondUnchangedSource.IsRightToLeft, Is.False);
+        Assert.That(secondUnchangedSource.WritingSystem.Region, Is.EqualTo(willNotChange));
+        Assert.That(secondUnchangedSource.WritingSystem.Script, Is.EqualTo(willNotChange));
+        Assert.That(secondUnchangedSource.WritingSystem.Tag, Is.EqualTo(willNotChange));
+
+        TranslateSource thirdSource = env
+            .RealtimeService.GetRepository<SFProject>()
+            .Get(Project04)
+            .TranslateConfig.DraftConfig.TrainingSources.Single(s => s.ProjectRef == Project01);
+        Assert.That(thirdSource.ParatextId, Is.EqualTo(willNotChange));
+        Assert.That(thirdSource.Name, Is.EqualTo(paratextSettings.FullName));
+        Assert.That(thirdSource.IsRightToLeft, Is.EqualTo(paratextSettings.IsRightToLeft));
+        Assert.That(thirdSource.WritingSystem.Region, Is.EqualTo(paratextSettings.LanguageRegion));
+        Assert.That(thirdSource.WritingSystem.Script, Is.EqualTo(paratextSettings.LanguageScript));
+        Assert.That(thirdSource.WritingSystem.Tag, Is.EqualTo(paratextSettings.LanguageTag));
+
+        TranslateSource thirdUnchangedSource = env
+            .RealtimeService.GetRepository<SFProject>()
+            .Get(Project04)
+            .TranslateConfig.DraftConfig.TrainingSources.Single(s => s.ProjectRef == Project02);
+        Assert.That(thirdUnchangedSource.ParatextId, Is.EqualTo(willNotChange));
+        Assert.That(thirdUnchangedSource.Name, Is.EqualTo(willNotChange));
+        Assert.That(thirdUnchangedSource.IsRightToLeft, Is.False);
+        Assert.That(thirdUnchangedSource.WritingSystem.Region, Is.EqualTo(willNotChange));
+        Assert.That(thirdUnchangedSource.WritingSystem.Script, Is.EqualTo(willNotChange));
+        Assert.That(thirdUnchangedSource.WritingSystem.Tag, Is.EqualTo(willNotChange));
+    }
+
     private class TestEnvironment
     {
         public static readonly Uri WebsiteUrl = new Uri("http://localhost/", UriKind.Absolute);
@@ -5589,6 +5975,7 @@ public class SFProjectServiceTests
                         },
                     ],
                 },
+                new SFProjectSecret { Id = SourceOnly },
             ]);
             Logger = new MockLogger<SFProjectService>();
             MachineProjectService = Substitute.For<IMachineProjectService>();

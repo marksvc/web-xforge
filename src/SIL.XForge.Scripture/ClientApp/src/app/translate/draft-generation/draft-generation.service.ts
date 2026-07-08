@@ -18,6 +18,7 @@ import { BuildDto } from '../../machine-api/build-dto';
 import { HttpClient } from '../../machine-api/http-client';
 import { interpretTypes, ServalBuildReportDto } from '../../serval-administration/serval-build-report';
 import { booksFromScriptureRange, formatDateForFilename, getBookFileNameDigits } from '../../shared/utils';
+import { BuildConfidences } from './build-confidences/build-confidences';
 import {
   activeBuildStates,
   BuildConfig,
@@ -83,6 +84,30 @@ export class DraftGenerationService {
   }
 
   /**
+   * Gets the build confidence scores for a build, if they are present.
+   * @param projectId The Scripture Forge project identifier.
+   * @param buildId The Serval build identifier.
+   * @returns The build confidences if present, otherwise undefined if they are not present or the user is offline.
+   */
+  getBuildConfidences(projectId: string, buildId: string): Observable<BuildConfidences | undefined> {
+    if (!this.onlineStatusService.isOnline) {
+      return of(undefined);
+    }
+    return this.httpClient.get<BuildConfidences>(`translation/builds/id:${projectId}.${buildId}/confidences`).pipe(
+      map(res => res.data),
+      catchError(err => {
+        // If build confidences do not exist or the user does not have permission, return undefined
+        if (err.status === 403 || err.status === 404) {
+          return of(undefined);
+        }
+
+        this.noticeService.showError(this.i18n.translateStatic('draft_generation.temporarily_unavailable'));
+        return of(undefined);
+      })
+    );
+  }
+
+  /**
    * Gets pre-translation builds for specified project.
    * @param projectId The SF project id for the target translation.
    * @returns An observable array of BuildDto objects, describing
@@ -125,11 +150,10 @@ export class DraftGenerationService {
     return this.httpClient.get<ServalBuildReportDto[]>(`translation/builds/since:${sinceIso}`).pipe(
       map(res => this.interpretTypesMany(res.data)),
       catchError(err => {
-        if (err.status === 403 || err.status === 404) {
+        if (err.status === 404) {
           return of(undefined);
         }
-
-        console.error(err);
+        console.error(err?.message ?? err);
         this.noticeService.showError(this.i18n.translateStatic('draft_generation.problem_fetching_build_history'));
         return of(undefined);
       })
@@ -235,9 +259,32 @@ export class DraftGenerationService {
         }
 
         // Otherwise, start build and then poll
-        return this.startBuild(buildConfig).pipe(
-          // No errors means build successfully started, so start polling
-          switchMap(() => this.pollBuildProgress(buildConfig.projectId))
+        return this.httpClient.post<void>(`translation/pretranslations`, buildConfig).pipe(
+          map(() => true),
+          catchError(err => {
+            if (err.status === 401) {
+              // Expired Paratext credentials. Rethrow to be caught by DraftGenerationComponent.startBuild()
+              throw err;
+            }
+
+            if (err.status === 403 || err.status === 404) {
+              return of(false);
+            }
+
+            if (err.status === 429) {
+              this.noticeService.showError(this.i18n.translateStatic('draft_generation.quota_exceeded'));
+              return of(false);
+            }
+
+            this.noticeService.showError(this.i18n.translateStatic('draft_generation.temporarily_unavailable'));
+            return of(false);
+          }),
+          switchMap(started => {
+            if (!started) return of(undefined);
+
+            // No error means build successfully started, so start polling
+            return this.pollBuildProgress(buildConfig.projectId);
+          })
         );
       })
     );
@@ -316,8 +363,8 @@ export class DraftGenerationService {
   getGeneratedDraftBookDeltaOperations(
     projectId: string,
     book: number,
-    timestamp?: Date,
-    usfmConfig?: DraftUsfmConfig
+    timestamp: Date | undefined,
+    usfmConfig: DraftUsfmConfig | undefined
   ): Observable<Map<string, DeltaOperation[]>> {
     if (!this.onlineStatusService.isOnline) {
       return of(new Map<string, DeltaOperation[]>());
@@ -500,14 +547,5 @@ export class DraftGenerationService {
         });
       });
     });
-  }
-
-  /**
-   * Calls the machine api to start a pre-translation build job.
-   * This should only be called if no build is currently active.
-   * @param buildConfig The build configuration.
-   */
-  private startBuild(buildConfig: BuildConfig): Observable<void> {
-    return this.httpClient.post<void>(`translation/pretranslations`, buildConfig).pipe(map(res => res.data));
   }
 }

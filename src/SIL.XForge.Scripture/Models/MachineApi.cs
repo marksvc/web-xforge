@@ -13,6 +13,7 @@ public static class MachineApi
     public const string GetRawBuild = "translation/builds/id:{sfProjectId}.{buildId}/raw";
     public const string GetBuilds = "translation/builds/project:{sfProjectId}";
     public const string GetBuildsSince = "translation/builds/since:{dateTime}";
+    public const string GetBuildConfidences = "translation/builds/id:{sfProjectId}.{buildId}/confidences";
     public const string GetEngine = "translation/engines/project:{sfProjectId}";
     public const string GetRawEngine = "translation/engines/project:{sfProjectId}/raw";
     public const string GetWordGraph = "translation/engines/project:{sfProjectId}/actions/getWordGraph";
@@ -22,8 +23,6 @@ public static class MachineApi
     public const string TranslateN = "translation/engines/project:{sfProjectId}/actions/translate/{n}";
     public const string StartPreTranslationBuild = "translation/pretranslations";
     public const string CancelPreTranslationBuild = "translation/pretranslations/cancel";
-    public const string GetPreTranslation =
-        "translation/engines/project:{sfProjectId}/actions/preTranslate/{bookNum}_{chapterNum}";
     public const string GetPreTranslationDelta =
         "translation/engines/project:{sfProjectId}/actions/preTranslate/{bookNum}_{chapterNum}/delta";
     public const string GetPreTranslationBookDelta =

@@ -22,7 +22,7 @@ Follow all rules in [code-rules.md](code-rules.md) in addition to the below.
 ## Frontend testing
 
 - Write unit tests for new components and services
-- Do not put helper functions outside of TestEnvironment classes; helper functions or setup functions should be in the TestEnvironment class.
+- Do not put helper functions outside of TestEnvironment classes; helper functions or setup functions should be in the TestEnvironment class. For example, do not put a helper function, like `createRows()` as a top-level function in a .spec.ts file, or as a function in a `describe()` block. Instead, make the helper function as a method in the TestEnvironment class, like `TestEnvironment.createRows()`.
 - Test both online and offline scenarios
 - Test permission boundaries
 - When a TestEnvironment class is being given many optional arguments, prefer using object destructuring with default values, and the argument type definition specified inline rather than as an interface. For example,
@@ -85,6 +85,7 @@ Follow all rules in [code-rules.md](code-rules.md) in addition to the below.
   7. ngOnInit
   8. public static and instance methods
   9. non-public static and instance methods
+- If an object literal is intended to match a specific type, enforce the type at the point the object literal is created by using one of these patterns: (1) assign it to a typed variable (`const x: SomeType = { ... }`); (2) apply `satisfies` (`const x = { ... } satisfies SomeType`); or (3) return it from a function or callback with an explicit return type (without first assigning it to an untyped variable). This helps flag extra properties that are no longer in the intended type.
 
 ## Angular templates
 

@@ -41,11 +41,13 @@ public class MachineProjectServiceTests
     private const string Paratext03 = "paratext03";
     private const string Paratext04 = "paratext04";
     private const string Paratext05 = "paratext05";
+    private const string Paratext06 = "paratext06";
     private const string Project01 = "project01";
     private const string Project02 = "project02";
     private const string Project03 = "project03";
     private const string Project04 = "project04";
     private const string Project05 = "project05";
+    private const string Project06 = "project06";
     private const string User01 = "user01";
     private const string Build01 = "build01";
     private const string Corpus01 = "corpus01";
@@ -66,6 +68,8 @@ public class MachineProjectServiceTests
     private const string ParallelCorpus03 = "parallelCorpus03";
     private const string TranslationEngine01 = "translationEngine01";
     private const string TranslationEngine02 = "translationEngine02";
+    private const string LanguageRegion = "nz";
+    private const string LanguageScript = "latn";
     private const string LanguageTag = "he";
 
     [Test]
@@ -497,7 +501,9 @@ public class MachineProjectServiceTests
             CancellationToken.None
         );
 
-        await env.EmailService.Received().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.Received()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
     [Test]
@@ -532,7 +538,9 @@ public class MachineProjectServiceTests
             CancellationToken.None
         );
 
-        await env.EmailService.Received().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.Received()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
     [Test]
@@ -567,7 +575,47 @@ public class MachineProjectServiceTests
             CancellationToken.None
         );
 
-        await env.EmailService.Received().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.Received()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
+    }
+
+    [Test]
+    public async Task SendBuildCompletedEmailAsync_SendsCorrectEmailBody()
+    {
+        var env = new TestEnvironment();
+
+        // Set the project short name to a value containing HTML to verify it is encoded in the body
+        await env.Projects.ReplaceAsync(
+            new SFProject
+            {
+                Id = Project01,
+                Name = "project01",
+                ShortName = "P<01>",
+                ParatextId = Paratext01,
+                CheckingConfig = new CheckingConfig(),
+                UserRoles = [],
+                TranslateConfig = new TranslateConfig { TranslationSuggestionsEnabled = true },
+                WritingSystem = new WritingSystem { Tag = "en_US" },
+            }
+        );
+
+        await env.Service.SendBuildCompletedEmailAsync(
+            User01,
+            Project01,
+            Build01,
+            JobState.Completed,
+            new Uri(env.SiteOptions.Value.Origin.Split(';').First(), UriKind.Absolute),
+            CancellationToken.None
+        );
+
+        const string expectedSubject = "Scripture Forge draft generated successfully";
+        const string expectedBody =
+            "<p>Your draft for P&lt;01&gt; was generated successfully.</p>"
+            + "<p>For more information see https://localhost:5000/projects/project01/draft-generation</p>";
+        await env
+            .EmailService.Received(1)
+            .SendEmailAsync("test@example.com", expectedSubject, expectedBody, CancellationToken.None);
     }
 
     [Test]
@@ -2949,10 +2997,13 @@ public class MachineProjectServiceTests
             User01,
             Project01,
             Build01,
-            nameof(JobState.Completed),
-            new Uri(env.SiteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+            JobState.Completed,
+            env.SiteOptions.Value.WebsiteUrl,
+            CancellationToken.None
         );
-        await env.EmailService.DidNotReceive().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.DidNotReceive()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
         env.MockLogger.AssertHasEvent(logEvent => logEvent.LogLevel == LogLevel.Error);
     }
 
@@ -2968,16 +3019,19 @@ public class MachineProjectServiceTests
             User01,
             Project01,
             Build01,
-            nameof(JobState.Completed),
-            new Uri(env.SiteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+            JobState.Completed,
+            env.SiteOptions.Value.WebsiteUrl,
+            CancellationToken.None
         );
-        await env.EmailService.Received().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.Received()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
-    [TestCase(nameof(JobState.Canceled))]
-    [TestCase(nameof(JobState.Completed))]
-    [TestCase(nameof(JobState.Faulted))]
-    public async Task SendBuildCompletedEmailAsync_Success(string buildState)
+    [TestCase(JobState.Canceled)]
+    [TestCase(JobState.Completed)]
+    [TestCase(JobState.Faulted)]
+    public async Task SendBuildCompletedEmailAsync_Success(JobState buildState)
     {
         // Set up test environment
         var env = new TestEnvironment();
@@ -2996,9 +3050,12 @@ public class MachineProjectServiceTests
             Project01,
             Build01,
             buildState,
-            new Uri(env.SiteOptions.Value.Origin.Split(';').First(), UriKind.Absolute)
+            env.SiteOptions.Value.WebsiteUrl,
+            CancellationToken.None
         );
-        await env.EmailService.Received().SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        await env
+            .EmailService.Received()
+            .SendEmailAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), CancellationToken.None);
     }
 
     [Test]
@@ -3374,6 +3431,13 @@ public class MachineProjectServiceTests
                 }
             }
         );
+        if (options is { HasBaseProject: true, BaseProjectIsDraftingSource: false })
+        {
+            await env.Projects.UpdateAsync(
+                Project06,
+                op => op.Set(p => p.WritingSystem.Tag, options.BaseProjectIsMissingWritingSystem ? string.Empty : "fr")
+            );
+        }
 
         // SUT 3
         actual = await env.Service.SyncProjectCorporaAsync(
@@ -3715,89 +3779,6 @@ public class MachineProjectServiceTests
                 preTranslate: false,
                 CancellationToken.None
             )
-        );
-    }
-
-    [Test]
-    public async Task UpdateTranslationSourcesAsync_DoesNotUpdateIfNoDraftingSources()
-    {
-        // Set up test environment
-        var env = new TestEnvironment();
-
-        // SUT
-        await env.Service.UpdateTranslationSourcesAsync(User01, Project01);
-        env.ParatextService.DidNotReceiveWithAnyArgs().GetParatextSettings(Arg.Any<UserSecret>(), Paratext01);
-    }
-
-    [Test]
-    public void UpdateTranslationSourcesAsync_ThrowsMissingProjectException()
-    {
-        // Set up test environment
-        var env = new TestEnvironment();
-
-        // SUT
-        Assert.ThrowsAsync<DataNotFoundException>(() =>
-            env.Service.UpdateTranslationSourcesAsync(User01, "invalid_project_id")
-        );
-    }
-
-    [Test]
-    public void UpdateTranslationSourcesAsync_ThrowsMissingUserSecretException()
-    {
-        // Set up test environment
-        var env = new TestEnvironment();
-
-        // SUT
-        Assert.ThrowsAsync<DataNotFoundException>(() =>
-            env.Service.UpdateTranslationSourcesAsync("invalid_user_id", Project01)
-        );
-    }
-
-    [Test]
-    public async Task UpdateTranslationSourcesAsync_UpdatesDraftingSources()
-    {
-        // Set up test environment
-        var env = new TestEnvironment();
-        await env.Projects.UpdateAsync(
-            p => p.Id == Project01,
-            u =>
-                u.Set(
-                    s => s.TranslateConfig.DraftConfig,
-                    new DraftConfig { DraftingSources = [new TranslateSource { ParatextId = Paratext01 }] }
-                )
-        );
-
-        // SUT
-        await env.Service.UpdateTranslationSourcesAsync(User01, Project01);
-        env.ParatextService.Received(1).GetParatextSettings(Arg.Any<UserSecret>(), Paratext01);
-        Assert.IsTrue(env.Projects.Get(Project01).TranslateConfig.DraftConfig.DraftingSources[0].IsRightToLeft);
-        Assert.AreEqual(
-            LanguageTag,
-            env.Projects.Get(Project01).TranslateConfig.DraftConfig.DraftingSources[0]?.WritingSystem.Tag
-        );
-    }
-
-    [Test]
-    public async Task UpdateTranslationSourcesAsync_UpdatesTrainingSources()
-    {
-        // Set up test environment
-        var env = new TestEnvironment();
-        await env.Projects.UpdateAsync(
-            p => p.Id == Project01,
-            u =>
-                u.Set(
-                    s => s.TranslateConfig.DraftConfig,
-                    new DraftConfig { TrainingSources = [new TranslateSource { ParatextId = Paratext01 }] }
-                )
-        );
-
-        // SUT
-        await env.Service.UpdateTranslationSourcesAsync(User01, Project01);
-        env.ParatextService.Received(1).GetParatextSettings(Arg.Any<UserSecret>(), Paratext01);
-        Assert.IsTrue(env.Projects.Get(Project01).TranslateConfig.DraftConfig.TrainingSources[0].IsRightToLeft);
-        Assert.AreEqual(
-            LanguageTag,
-            env.Projects.Get(Project01).TranslateConfig.DraftConfig.TrainingSources[0].WritingSystem.Tag
         );
     }
 
@@ -4209,13 +4190,52 @@ public class MachineProjectServiceTests
                     PreTranslate = preTranslate,
                     Source = true,
                 };
+
+                // Emit special cases for base projects
+                foreach (bool baseProjectIsDraftingSource in boolValues)
+                {
+                    yield return new TestEnvironmentOptions
+                    {
+                        BaseProjectIsDraftingSource = baseProjectIsDraftingSource,
+                        DraftingSources = 1,
+                        HasBaseProject = true,
+                        TrainingSources = 1,
+                        DraftingSourceAndTrainingSourceAreTheSame = true,
+                        PreTranslate = preTranslate,
+                        Source = true,
+                    };
+                }
+                yield return new TestEnvironmentOptions
+                {
+                    BaseProjectIsMissingWritingSystem = true,
+                    DraftingSources = 1,
+                    HasBaseProject = true,
+                    TrainingSources = 1,
+                    DraftingSourceAndTrainingSourceAreTheSame = true,
+                    PreTranslate = preTranslate,
+                    Source = true,
+                };
+                yield return new TestEnvironmentOptions
+                {
+                    BaseProjectIsMissingFromDisk = true,
+                    DraftingSources = 1,
+                    HasBaseProject = true,
+                    TrainingSources = 1,
+                    DraftingSourceAndTrainingSourceAreTheSame = true,
+                    PreTranslate = preTranslate,
+                    Source = true,
+                };
             }
         }
     }
 
     public record TestEnvironmentOptions
     {
+        public bool BaseProjectIsDraftingSource { get; init; }
+        public bool BaseProjectIsMissingFromDisk { get; init; }
+        public bool BaseProjectIsMissingWritingSystem { get; init; }
         public bool DraftingSourceAndTrainingSourceAreTheSame { get; init; }
+        public bool HasBaseProject { get; init; }
         public bool HasTranslationEngineForNmt { get; init; }
         public bool HasTranslationEngineForSmt { get; init; }
         public bool LegacyCorpora { get; init; }
@@ -4302,10 +4322,20 @@ public class MachineProjectServiceTests
                 .Returns(new WritingSystem { Tag = "en" });
             ParatextService
                 .GetParatextSettings(Arg.Any<UserSecret>(), Arg.Any<string>())
-                .Returns(new ParatextSettings { IsRightToLeft = true, LanguageTag = LanguageTag });
+                .Returns(
+                    new ParatextSettings
+                    {
+                        IsRightToLeft = true,
+                        LanguageTag = LanguageTag,
+                        LanguageRegion = LanguageRegion,
+                        LanguageScript = LanguageScript,
+                    }
+                );
 
             FileSystemService = Substitute.For<IFileSystemService>();
-            FileSystemService.DirectoryExists(Arg.Any<string>()).Returns(true);
+            FileSystemService
+                .DirectoryExists(Arg.Any<string>())
+                .Returns(s => !(options.BaseProjectIsMissingFromDisk && s.ArgAt<string>(0).Contains(Paratext06)));
             FileSystemService
                 .EnumerateFiles(Arg.Any<string>())
                 .Returns(callInfo => [Path.Join(callInfo.ArgAt<string>(0), "file")]);
@@ -4458,6 +4488,13 @@ public class MachineProjectServiceTests
                                     : [],
                         },
                         PreTranslate = options.DraftingSources > 0 || options.TrainingSources > 0,
+                        BaseProject = options.HasBaseProject
+                            ? (
+                                options.BaseProjectIsDraftingSource
+                                    ? new BaseProject { ParatextId = Paratext03, ShortName = "P03" }
+                                    : new BaseProject { ParatextId = Paratext06, ShortName = "P06" }
+                            )
+                            : null,
                     },
                     WritingSystem = new WritingSystem { Tag = "en_US" },
                 },
@@ -4484,6 +4521,20 @@ public class MachineProjectServiceTests
                     CheckingConfig = new CheckingConfig(),
                     UserRoles = [],
                     TranslateConfig = new TranslateConfig { PreTranslate = true },
+                },
+                new SFProject
+                {
+                    Id = Project06,
+                    Name = "project06",
+                    ShortName = "P06",
+                    ParatextId = Paratext06,
+                    CheckingConfig = new CheckingConfig(),
+                    UserRoles = [],
+                    TranslateConfig = new TranslateConfig { PreTranslate = true },
+                    WritingSystem = new WritingSystem
+                    {
+                        Tag = options.BaseProjectIsMissingWritingSystem ? string.Empty : "en",
+                    },
                 },
             ]);
 
@@ -4617,6 +4668,27 @@ public class MachineProjectServiceTests
                     .CreateAsync(Arg.Is<CorpusConfig>(c => c.Name == $"{Project02}_{Project05}"));
                 Assert.AreEqual(options.PreTranslate ? 1 : 0, actual.Count(s => s.ProjectId == Project05));
                 numberOfServalCorpusFiles++;
+            }
+
+            // A base project is specified
+            if (options is { HasBaseProject: true, BaseProjectIsDraftingSource: false })
+            {
+                bool baseProjectUploaded =
+                    options is
+                    {
+                        PreTranslate: true,
+                        BaseProjectIsDraftingSource: false,
+                        BaseProjectIsMissingFromDisk: false,
+                        BaseProjectIsMissingWritingSystem: false
+                    };
+                await CorporaClient
+                    .Received(baseProjectUploaded && createsServalCorpora ? 1 : 0)
+                    .CreateAsync(Arg.Is<CorpusConfig>(c => c.Name == $"{Project02}_{Project06}"));
+                Assert.AreEqual(baseProjectUploaded ? 1 : 0, actual.Count(s => s.ProjectId == Project06));
+                if (baseProjectUploaded)
+                {
+                    numberOfServalCorpusFiles++;
+                }
             }
 
             // Each corpus will be updated, even after creation

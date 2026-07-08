@@ -79,6 +79,7 @@ public class Startup
         "join",
         "serval-administration",
         "system-administration",
+        "blank-page",
         // Asset and build files
         "assets",
         "polyfills",
@@ -226,7 +227,7 @@ public class Startup
         }
         else
         {
-            app.UseExceptionHandler(exceptionHandler.ReportExceptions);
+            app.UseExceptionHandler(exceptionHandler.ReportUnhandledExceptions);
         }
 
         app.UseStatusCodePagesWithReExecute("/Status/Error", "?code={0}");

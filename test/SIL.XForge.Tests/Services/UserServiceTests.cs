@@ -1,4 +1,3 @@
-#nullable disable warnings
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -40,7 +39,7 @@ public class UserServiceTests
             "incoming older refresh token is ignored"
         );
         env.Logger.AssertHasEvent(
-            (LogEvent ev) => ev.Message.Contains("earlier than") && ev.Message.Contains("ignoring"),
+            (LogEvent ev) => ev.Message!.Contains("earlier than") && ev.Message.Contains("ignoring"),
             "but we make a note of this potentially problematic situation"
         );
     }
@@ -75,7 +74,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_NewUser_NickNameExtracted()
+    public async Task UpdateUserFromProfileAsync_NewUser_NickNameExtracted()
     {
         var env = new TestEnvironment();
 
@@ -90,7 +89,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_NewUser_NameExtracted()
+    public async Task UpdateUserFromProfileAsync_NewUser_NameExtracted()
     {
         var env = new TestEnvironment();
 
@@ -105,7 +104,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_AvatarSet()
+    public async Task UpdateUserFromProfileAsync_Metadata_AvatarSet()
     {
         var env = new TestEnvironment();
 
@@ -120,7 +119,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_AvatarNotSet()
+    public async Task UpdateUserFromProfileAsync_Metadata_AvatarNotSet()
     {
         var env = new TestEnvironment();
 
@@ -133,7 +132,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_NotSet()
+    public async Task UpdateUserFromProfileAsync_Metadata_NotSet()
     {
         var env = new TestEnvironment();
 
@@ -145,7 +144,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_RolesAreArray()
+    public async Task UpdateUserFromProfileAsync_Metadata_RolesAreArray()
     {
         var env = new TestEnvironment();
 
@@ -157,7 +156,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_RolesAreString()
+    public async Task UpdateUserFromProfileAsync_Metadata_RolesAreString()
     {
         var env = new TestEnvironment();
 
@@ -169,7 +168,7 @@ public class UserServiceTests
     }
 
     [Test]
-    public async Task PushAuthUserProfile_Metadata_RolesNotSet()
+    public async Task UpdateUserFromProfileAsync_Metadata_RolesNotSet()
     {
         var env = new TestEnvironment();
 
@@ -177,48 +176,6 @@ public class UserServiceTests
         await env.Service.UpdateUserFromProfileAsync("user03", userProfile.ToString());
         User user3 = env.GetUser("user03");
         Assert.That(user3.Roles.Count, Is.Zero);
-    }
-
-    [Test]
-    public async Task LinkParatextAccountAsync()
-    {
-        var env = new TestEnvironment();
-        env.AuthService.LinkAccounts("auth02", "paratext|paratext01").Returns(Task.CompletedTask);
-        JObject userProfile = TestEnvironment.CreateUserProfile("user02", "auth02", env.IssuedAt);
-        env.AuthService.GetUserAsync("auth02").Returns(Task.FromResult(userProfile.ToString()));
-        JObject ptProfile = TestEnvironment.CreateUserProfile("user01", "paratext|paratext01", env.IssuedAt);
-        env.AuthService.GetUserAsync("paratext|paratext01").Returns(Task.FromResult(ptProfile.ToString()));
-        Assert.That(env.UserSecrets.Get("user01").ParatextTokens, Is.Not.Null, "setup");
-        Assert.That(env.GetUser("user01").ParatextId, Is.Not.Null, "setup");
-
-        // SUT
-        await env.Service.LinkParatextAccountAsync("auth02", "paratext|paratext01");
-        User user2 = env.GetUser("user02");
-        Assert.That(user2.ParatextId, Is.EqualTo("paratext01"));
-        User user1 = env.GetUser("user01");
-        Assert.That(
-            user1.ParatextId,
-            Is.Null,
-            "secondary user paratextId should be removed so that we do not have multiple users with the same paratextId"
-        );
-        UserSecret userSecret02 = env.UserSecrets.Get("user02");
-        Assert.That(userSecret02.ParatextTokens.RefreshToken, Is.EqualTo("new_refresh_token"));
-        UserSecret userSecret01 = env.UserSecrets.Get("user01");
-        Assert.That(
-            userSecret01.ParatextTokens,
-            Is.Null,
-            "secondary user pt tokens should be removed so that we don't have old expired tokens, and so that there can be better expectations on what it means for a user to have PT tokens."
-        );
-    }
-
-    [Test]
-    public void LinkParatextAccountAsync_ParatextLoginUsingExistingSFUserEmail_ThrowsError()
-    {
-        var env = new TestEnvironment();
-        JObject userProfile = TestEnvironment.CreateUserProfile("user03", "notPt03", env.IssuedAt);
-        env.AuthService.GetUserAsync("notPt03").Returns(Task.FromResult(userProfile.ToString()));
-
-        Assert.ThrowsAsync<ArgumentException>(() => env.Service.LinkParatextAccountAsync("auth02", "notPt03"));
     }
 
     [Test]
@@ -423,6 +380,7 @@ public class UserServiceTests
                             RefreshToken = "refresh_token",
                         },
                     },
+                    new UserSecret { Id = "user02" },
                 }
             );
 
@@ -465,28 +423,6 @@ public class UserServiceTests
         public User GetUser(string id) => RealtimeService.GetRepository<User>().Get(id);
 
         public bool ContainsUser(string id) => RealtimeService.GetRepository<User>().Contains(id);
-
-        public static JObject CreateSMSUserProfile(string userId, string authId, RoleType roleType = RoleType.None) =>
-            new JObject(
-                new JProperty("user_id", authId),
-                new JProperty("name", "+123456789"),
-                new JProperty("nickname", "+123456789"),
-                new JProperty("phone_number", "+123456789"),
-                new JProperty("picture", "http://example.com/new-avatar.png"),
-                new JProperty("app_metadata", GetAppMetaData(userId, roleType)),
-                new JProperty(
-                    "identities",
-                    new JArray(
-                        new JObject(
-                            new JProperty("connection", "sms"),
-                            new JProperty("user_id", authId),
-                            new JProperty("provider", "sms"),
-                            new JProperty("isSocial", false)
-                        )
-                    )
-                ),
-                new JProperty("logins_count", 1)
-            );
 
         public static JObject CreateUserProfile(
             string userId,

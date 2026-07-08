@@ -8,7 +8,7 @@ import { ParagraphBreakFormat, QuoteFormat } from 'realtime-server/lib/esm/scrip
 import { of } from 'rxjs';
 import { anything, mock, verify, when } from 'ts-mockito';
 import { ActivatedProjectService } from 'xforge-common/activated-project.service';
-import { createTestFeatureFlag, FeatureFlagService } from 'xforge-common/feature-flags/feature-flag.service';
+import { FeatureFlagService } from 'xforge-common/feature-flags/feature-flag.service';
 import { UserProfileDoc } from 'xforge-common/models/user-profile-doc';
 import { provideTestRealtime } from 'xforge-common/test-realtime-providers';
 import { configureTestingModule, getTestTranslocoModule } from 'xforge-common/test-utils';
@@ -58,7 +58,6 @@ describe('DraftHistoryEntryComponent', () => {
   }));
 
   beforeEach(() => {
-    when(mockedFeatureFlagsService.usfmFormat).thenReturn(createTestFeatureFlag(true));
     when(mockedActivatedProjectService.projectId).thenReturn('project01');
     const targetProjectDoc = {
       id: 'project01',
@@ -74,7 +73,7 @@ describe('DraftHistoryEntryComponent', () => {
     when(mockedDraftOptionsService.areFormattingOptionsAvailableButUnselected(anything())).thenReturn(true);
     when(mockedPermissionsService.isUserOnProject(anything())).thenResolve(true);
     const userDoc = { id: 'sf-user-id', data: { displayName: 'User 01' } } as UserProfileDoc;
-    when(mockedUserService.getProfile(anything())).thenResolve(userDoc);
+    when(mockedUserService.getProfile(anything(), anything())).thenResolve(userDoc);
     const activeTrainingData: TrainingData[] = [{ dataId: 'file01', title: 'training-data.txt' } as TrainingData];
     when(mockedTrainingDataService.getTrainingData(anything(), anything(), anything())).thenReturn(
       of(activeTrainingData)
@@ -100,16 +99,10 @@ describe('DraftHistoryEntryComponent', () => {
     });
 
     it('should handle builds with additional info', fakeAsync(() => {
-      const user = 'user-display-name';
-      const date = dateAfterFormattingSupported;
-      const trainingBooks = ['EXO'];
-      const translateBooks = ['GEN'];
+      const user = 'build-user-display-name';
       const trainingDataFiles: Map<string, string> = new Map([['file01', 'training-data.txt']]);
       const entry = getStandardBuildDto({
         user,
-        date,
-        trainingBooks,
-        translateBooks,
         trainingDataFiles: Array.from(trainingDataFiles.keys())
       });
 
@@ -145,16 +138,7 @@ describe('DraftHistoryEntryComponent', () => {
     it('should show the title of deleted training data files used in the build', fakeAsync(() => {
       const deletedFile: TrainingData = { dataId: 'file01', title: 'deleted-file.txt', deleted: true } as TrainingData;
       when(mockedTrainingDataService.getTrainingData(anything(), anything(), anything())).thenReturn(of([deletedFile]));
-
-      const user = 'user-display-name';
-      const date = dateAfterFormattingSupported;
-      const entry = getStandardBuildDto({
-        user,
-        date,
-        trainingBooks: ['EXO'],
-        translateBooks: ['GEN'],
-        trainingDataFiles: ['file01']
-      });
+      const entry = getStandardBuildDto({});
 
       // SUT
       component.entry = entry;
@@ -167,12 +151,10 @@ describe('DraftHistoryEntryComponent', () => {
 
     it('should not get source project if user does not have permission', fakeAsync(() => {
       when(mockedPermissionsService.isUserOnProject(anything())).thenResolve(false);
-      const user = 'user-display-name';
-      const date = dateAfterFormattingSupported;
       const trainingBooks = ['GEN'];
       const translateBooks = ['EXO'];
       const trainingDataFiles = [];
-      const entry = getStandardBuildDto({ user, date, trainingBooks, translateBooks, trainingDataFiles });
+      const entry = getStandardBuildDto({ trainingBooks, translateBooks, trainingDataFiles });
 
       // SUT
       component.entry = entry;
@@ -180,19 +162,16 @@ describe('DraftHistoryEntryComponent', () => {
       fixture.detectChanges();
 
       verify(mockedPermissionsService.isUserOnProject('project02')).twice();
-      verify(mockedSFProjectService.getProfile('project02')).never();
+      verify(mockedSFProjectService.getProfile('project02', anything())).never();
       expect(component.translationSource).toEqual('src \u2022');
       expect(component.sourceLanguage).toBe('fr');
       expect(component.trainingConfiguration).toEqual([{ target: 'tar', source: 'src', scriptureRange: 'GEN' }]);
     }));
 
     it('should state that the model did not have training configuration', fakeAsync(() => {
-      const user = 'user-display-name';
-      const date = dateAfterFormattingSupported;
       const trainingBooks = [];
-      const translateBooks = ['GEN'];
       const trainingDataFiles = [];
-      const entry = getStandardBuildDto({ user, date, trainingBooks, translateBooks, trainingDataFiles });
+      const entry = getStandardBuildDto({ trainingBooks, trainingDataFiles });
 
       // SUT
       component.entry = entry;
@@ -206,12 +185,7 @@ describe('DraftHistoryEntryComponent', () => {
     it('should show the USFM format option when the project is the latest draft', fakeAsync(() => {
       when(mockedDraftOptionsService.areFormattingOptionsAvailableButUnselected(anything())).thenReturn(false);
       when(mockedDraftOptionsService.areFormattingOptionsSupportedForBuild(anything())).thenReturn(true);
-      const user = 'user-display-name';
-      const date = dateAfterFormattingSupported;
-      const trainingBooks = ['EXO'];
-      const translateBooks = ['GEN'];
-      const trainingDataFiles = ['file01'];
-      const entry = getStandardBuildDto({ user, date, trainingBooks, translateBooks, trainingDataFiles });
+      const entry = getStandardBuildDto({});
 
       // SUT
       component.entry = entry;
@@ -229,11 +203,11 @@ describe('DraftHistoryEntryComponent', () => {
       const targetProjectDoc = {
         id: 'project01'
       } as SFProjectProfileDoc;
-      when(mockedSFProjectService.getProfile('project01')).thenResolve(targetProjectDoc);
+      when(mockedSFProjectService.getProfile('project01', anything())).thenResolve(targetProjectDoc);
       const sourceProjectDoc = {
         id: 'project02'
       } as SFProjectProfileDoc;
-      when(mockedSFProjectService.getProfile('project02')).thenResolve(sourceProjectDoc);
+      when(mockedSFProjectService.getProfile('project02', anything())).thenResolve(sourceProjectDoc);
       const entry = {
         engine: {
           id: 'project01'
@@ -277,12 +251,12 @@ describe('DraftHistoryEntryComponent', () => {
       when(mockedDraftOptionsService.areFormattingOptionsAvailableButUnselected(anything())).thenReturn(false);
       when(mockedDraftOptionsService.areFormattingOptionsSupportedForBuild(anything())).thenReturn(true);
       const userDoc = { id: 'sf-user-id', data: undefined } as UserProfileDoc;
-      when(mockedUserService.getProfile(anything())).thenResolve(userDoc);
+      when(mockedUserService.getProfile(anything(), anything())).thenResolve(userDoc);
       const targetProjectDoc = {
         id: 'project01',
         data: createTestProjectProfile({ shortName: 'tar', writingSystem: { tag: 'en' } })
       } as SFProjectProfileDoc;
-      when(mockedSFProjectService.getProfile('project01')).thenResolve(targetProjectDoc);
+      when(mockedSFProjectService.getProfile('project01', anything())).thenResolve(targetProjectDoc);
       when(mockedActivatedProjectService.changes$).thenReturn(of(targetProjectDoc));
       const entry = {
         engine: { id: 'project01' },
@@ -412,26 +386,6 @@ describe('DraftHistoryEntryComponent', () => {
       expect(fixture.nativeElement.querySelector('.require-formatting-options')).not.toBeNull();
     }));
 
-    it('should hide draft format UI when feature not enabled', fakeAsync(() => {
-      when(mockedFeatureFlagsService.usfmFormat).thenReturn(createTestFeatureFlag(false));
-      component.entry = {
-        id: 'build01',
-        engine: { id: 'project01' },
-        state: BuildStates.Completed,
-        message: 'Completed',
-        additionalInfo: {
-          dateGenerated: dateAfterFormattingSupported,
-          dateFinished: dateAfterFormattingSupported,
-          translationScriptureRanges: [{ projectId: 'source01', scriptureRange: 'EXO' }]
-        }
-      } as BuildDto;
-      component.isLatestBuild = true;
-      component.draftIsAvailable = true;
-      tick();
-      fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('.require-formatting-options')).toBeNull();
-    }));
-
     it('should hide draft format UI if not the latest build', fakeAsync(() => {
       component.entry = {
         id: 'build01',
@@ -467,12 +421,8 @@ describe('DraftHistoryEntryComponent', () => {
 
     it('should not show the USFM format option for drafts created before the supported date', fakeAsync(() => {
       when(mockedDraftOptionsService.areFormattingOptionsSupportedForBuild(anything())).thenReturn(false);
-      const user = 'user-display-name';
       const date = dateBeforeFormattingSupported;
-      const trainingBooks = ['EXO'];
-      const translateBooks = ['GEN'];
-      const trainingDataFiles = ['file01'];
-      const entry = getStandardBuildDto({ user, date, trainingBooks, translateBooks, trainingDataFiles });
+      const entry = getStandardBuildDto({ date });
 
       // SUT
       component.entry = entry;
@@ -485,6 +435,72 @@ describe('DraftHistoryEntryComponent', () => {
       expect(fixture.nativeElement.querySelector('.format-usfm')).toBeNull();
       expect(component.formattingOptionsSupported).toBe(false);
     }));
+
+    describe('per-chapter remarks', () => {
+      it('should not show the notice for version 1.2', fakeAsync(() => {
+        const entry = getStandardBuildDto({ servalVersion: '1.2.1' });
+
+        // SUT
+        component.entry = entry;
+        tick();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('.per-chapter-remarks-notice')).toBeNull();
+      }));
+
+      it('should not show the notice for an invalid version string', fakeAsync(() => {
+        const entry = getStandardBuildDto({ servalVersion: 'invalid-version' });
+
+        // SUT
+        component.entry = entry;
+        tick();
+        fixture.detectChanges();
+
+        expect(fixture.nativeElement.querySelector('.per-chapter-remarks-notice')).toBeNull();
+      }));
+
+      it('should show the notice for version 1.18', fakeAsync(() => {
+        const entry = getStandardBuildDto({ servalVersion: '1.18.0' });
+
+        // SUT
+        component.entry = entry;
+        tick();
+        fixture.detectChanges();
+
+        expect(
+          fixture.nativeElement.querySelector('.per-chapter-remarks-notice') ??
+            (component.timeframeForPerChapterRemarksNotice ? null : true)
+        ).not.toBeNull();
+      }));
+
+      it('should show the notice for version 1.18 release candidate', fakeAsync(() => {
+        const entry = getStandardBuildDto({ servalVersion: '1.18.0-rc.3' });
+
+        // SUT
+        component.entry = entry;
+        tick();
+        fixture.detectChanges();
+
+        expect(
+          fixture.nativeElement.querySelector('.per-chapter-remarks-notice') ??
+            (component.timeframeForPerChapterRemarksNotice ? null : true)
+        ).not.toBeNull();
+      }));
+
+      it('should show the notice for version 1.20', fakeAsync(() => {
+        const entry = getStandardBuildDto({ servalVersion: '1.20.1' });
+
+        // SUT
+        component.entry = entry;
+        tick();
+        fixture.detectChanges();
+
+        expect(
+          fixture.nativeElement.querySelector('.per-chapter-remarks-notice') ??
+            (component.timeframeForPerChapterRemarksNotice ? null : true)
+        ).not.toBeNull();
+      }));
+    });
   });
 
   describe('formatDate', () => {
@@ -504,23 +520,25 @@ describe('DraftHistoryEntryComponent', () => {
   });
 
   function getStandardBuildDto({
-    user,
-    date,
-    trainingBooks,
-    translateBooks,
-    trainingDataFiles
+    user = 'user-display-name',
+    date = dateAfterFormattingSupported,
+    trainingBooks = ['EXO'],
+    translateBooks = ['GEN'],
+    trainingDataFiles = ['file01'],
+    servalVersion
   }: {
-    user: string;
-    date: string;
-    trainingBooks: string[];
-    translateBooks: string[];
-    trainingDataFiles: string[];
+    user?: string;
+    date?: string;
+    trainingBooks?: string[];
+    translateBooks?: string[];
+    trainingDataFiles?: string[];
+    servalVersion?: string;
   }): BuildDto {
     const userDoc = {
       id: 'sf-user-id',
       data: createTestUserProfile({ displayName: user })
     } as UserProfileDoc;
-    when(mockedUserService.getProfile('sf-user-id')).thenResolve(userDoc);
+    when(mockedUserService.getProfile('sf-user-id', anything())).thenResolve(userDoc);
     const targetProjectDoc = {
       id: 'project01',
       data: createTestProjectProfile({
@@ -534,13 +552,13 @@ describe('DraftHistoryEntryComponent', () => {
         }
       })
     } as SFProjectProfileDoc;
-    when(mockedSFProjectService.getProfile('project01')).thenResolve(targetProjectDoc);
+    when(mockedSFProjectService.getProfile('project01', anything())).thenResolve(targetProjectDoc);
     when(mockedActivatedProjectService.changes$).thenReturn(of(targetProjectDoc));
     const sourceProjectDoc = {
       id: 'project02',
       data: createTestProjectProfile({ shortName: 'src', writingSystem: { tag: 'fr' } })
     } as SFProjectProfileDoc;
-    when(mockedSFProjectService.getProfile('project02')).thenResolve(sourceProjectDoc);
+    when(mockedSFProjectService.getProfile('project02', anything())).thenResolve(sourceProjectDoc);
     const entry = {
       engine: {
         id: 'project01'
@@ -554,7 +572,8 @@ describe('DraftHistoryEntryComponent', () => {
           trainingBooks.length > 0 ? [{ projectId: 'project02', scriptureRange: trainingBooks.join(';') }] : [],
         translationScriptureRanges: [{ projectId: 'project02', scriptureRange: translateBooks.join(';') }],
         trainingDataFileIds: trainingDataFiles
-      }
+      },
+      deploymentVersion: servalVersion
     } as BuildDto;
 
     return entry;

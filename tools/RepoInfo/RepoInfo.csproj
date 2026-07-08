@@ -12,6 +12,8 @@
       https://learn.microsoft.com/en-us/dotnet/core/compatibility/sdk/8.0/rid-graph
     -->
     <UseRidGraph>true</UseRidGraph>
+    <!-- Do not display NuGet package vulnerabilities as errors -->
+    <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -48,7 +50,7 @@
   <ItemGroup>
     <PackageReference Include="ParatextData" Version="9.5.0.24" />
     <!-- Fix a vulnerable dependency of ParatextData 9.5.0.24 -->
-    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.6" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.9" />
   </ItemGroup>
 
 </Project>

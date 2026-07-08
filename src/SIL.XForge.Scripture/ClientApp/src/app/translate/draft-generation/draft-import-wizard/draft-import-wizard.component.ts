@@ -18,15 +18,19 @@ import {
 } from '@angular/material/stepper';
 import { TranslocoModule } from '@ngneat/transloco';
 import { Canon } from '@sillsdev/scripture';
+import { TranslocoMarkupComponent } from 'ngx-transloco-markup';
 import { BehaviorSubject, filter } from 'rxjs';
 import { ActivatedProjectService } from 'xforge-common/activated-project.service';
 import { AuthService } from 'xforge-common/auth.service';
 import { CommandError, CommandErrorCode } from 'xforge-common/command.service';
 import { I18nService } from 'xforge-common/i18n.service';
+import { LocationService } from 'xforge-common/location.service';
+import { DocSubscription } from 'xforge-common/models/realtime-doc';
 import { OnlineStatusService } from 'xforge-common/online-status.service';
 import { UserService } from 'xforge-common/user.service';
 import { quietTakeUntilDestroyed } from 'xforge-common/util/rxjs-util';
 import { ParatextProject } from '../../../core/models/paratext-project';
+import { SelectableProject } from '../../../core/models/selectable-project';
 import { SFProjectDoc } from '../../../core/models/sf-project-doc';
 import { roleCanEditTexts } from '../../../core/models/sf-project-role-info';
 import { SFProjectUserConfigDoc } from '../../../core/models/sf-project-user-config-doc';
@@ -38,7 +42,7 @@ import { BuildDto } from '../../../machine-api/build-dto';
 import { ProjectSelectComponent } from '../../../project-select/project-select.component';
 import { BookMultiSelectComponent } from '../../../shared/book-multi-select/book-multi-select.component';
 import { NoticeComponent } from '../../../shared/notice/notice.component';
-import { booksFromScriptureRange } from '../../../shared/utils';
+import { booksFromScriptureRange, projectLabel } from '../../../shared/utils';
 import { SyncProgressComponent } from '../../../sync/sync-progress/sync-progress.component';
 import { DraftNotificationService } from '../draft-notification.service';
 
@@ -59,7 +63,7 @@ export interface BookForImport {
 export interface BookWithExistingText {
   bookNum: number;
   bookName: string;
-  chaptersWithText: number[];
+  chapterNumbersWithText: number[];
 }
 
 /**
@@ -113,6 +117,7 @@ export enum DraftApplyStatus {
     MatStepperNext,
     MatStepperPrevious,
     TranslocoModule,
+    TranslocoMarkupComponent,
     NoticeComponent,
     ProjectSelectComponent,
     BookMultiSelectComponent,
@@ -195,7 +200,10 @@ export class DraftImportWizardComponent implements OnInit {
         }
 
         // Reload project data after connection
-        const projectDoc = await this.projectService.get(this.targetProjectId);
+        const projectDoc = await this.projectService.subscribe(
+          this.targetProjectId,
+          new DocSubscription('DraftImportWizard', this.destroyRef)
+        );
         await this.loadTargetProjectAndValidate(projectDoc);
 
         this.isConnecting = false;
@@ -223,7 +231,10 @@ export class DraftImportWizardComponent implements OnInit {
     // updateConnectStatus() will handle the sync finishing and move to the next step after "connecting"
     this.stepper?.next();
 
-    const projectDoc = await this.projectService.get(this.targetProjectId);
+    const projectDoc = await this.projectService.subscribe(
+      this.targetProjectId,
+      new DocSubscription('DraftImportWizard', this.destroyRef)
+    );
     this.targetProjectDoc$.next(projectDoc);
   }
 
@@ -304,6 +315,7 @@ export class DraftImportWizardComponent implements OnInit {
     private readonly projectService: SFProjectService,
     private readonly textDocService: TextDocService,
     readonly i18n: I18nService,
+    private readonly locationService: LocationService,
     private readonly onlineStatusService: OnlineStatusService,
     private readonly activatedProjectService: ActivatedProjectService,
     private readonly authService: AuthService,
@@ -359,11 +371,19 @@ export class DraftImportWizardComponent implements OnInit {
         quietTakeUntilDestroyed(this.destroyRef)
       )
       .subscribe(async projectId => {
-        this.projectUserConfigDoc = await this.projectService.getUserConfig(projectId!, this.userService.currentUserId);
+        this.projectUserConfigDoc = await this.projectService.getUserConfig(
+          projectId!,
+          this.userService.currentUserId,
+          new DocSubscription('DraftImportWizard', this.destroyRef)
+        );
         await this.loadProjects();
         this.initializeAvailableBooks();
         this.sourceProjectId = projectId;
       });
+  }
+
+  bookChapterLink(bookNum: number, chapterNum: number): string {
+    return `${this.locationService.origin}/projects/${this.targetProjectId}/translate/${Canon.bookNumberToId(bookNum)}/${chapterNum}`;
   }
 
   private async loadProjects(): Promise<void> {
@@ -390,6 +410,10 @@ export class DraftImportWizardComponent implements OnInit {
     this.isLoadingProjects = true;
     this.projectLoadingFailed = false;
     void this.loadProjects();
+  }
+
+  projectLabel(project: SelectableProject | undefined): string {
+    return projectLabel(project);
   }
 
   /**
@@ -454,7 +478,10 @@ export class DraftImportWizardComponent implements OnInit {
         // Get the project profile to analyze
         this.isLoadingProject = true;
         try {
-          const projectDoc = await this.projectService.get(this.targetProjectId);
+          const projectDoc = await this.projectService.subscribe(
+            this.targetProjectId,
+            new DocSubscription('DraftImportWizard', this.destroyRef)
+          );
           await this.loadTargetProjectAndValidate(projectDoc);
         } finally {
           this.isLoadingProject = false;
@@ -496,7 +523,10 @@ export class DraftImportWizardComponent implements OnInit {
     }
 
     if (this.targetProjectDoc$.value?.data == null) {
-      const profileDoc = await this.projectService.get(this.targetProjectId);
+      const profileDoc = await this.projectService.subscribe(
+        this.targetProjectId,
+        new DocSubscription('DraftImportWizard', this.destroyRef)
+      );
       if (profileDoc?.data == null) {
         return false;
       }
@@ -555,15 +585,15 @@ export class DraftImportWizardComponent implements OnInit {
     if (this.targetProjectId == null) return;
 
     this.booksWithExistingText = [];
-    const booksToCheck = this.booksToImport;
+    const booksToCheck: BookForImport[] = this.booksToImport;
 
     for (const book of booksToCheck) {
-      const chaptersWithText = await this.getChaptersWithText(book.bookNum);
-      if (chaptersWithText.length > 0) {
+      const chapterNumbersWithText: number[] = await this.getChaptersWithText(book.bookNum);
+      if (chapterNumbersWithText.length > 0) {
         this.booksWithExistingText.push({
           bookNum: book.bookNum,
           bookName: book.bookName,
-          chaptersWithText
+          chapterNumbersWithText
         });
       }
     }
@@ -583,7 +613,7 @@ export class DraftImportWizardComponent implements OnInit {
     const chaptersWithText: number[] = [];
     for (const chapter of targetBook.chapters) {
       const textDocId = new TextDocId(this.targetProjectId, bookNum, chapter.number);
-      const hasText = await this.hasTextInChapter(textDocId);
+      const hasText: boolean = await this.hasTextInChapter(textDocId);
       if (hasText) {
         chaptersWithText.push(chapter.number);
       }
@@ -593,8 +623,13 @@ export class DraftImportWizardComponent implements OnInit {
   }
 
   private async hasTextInChapter(textDocId: TextDocId): Promise<boolean> {
-    const textDoc: TextDoc = await this.projectService.getText(textDocId);
-    return textDoc.getNonEmptyVerses().length > 0;
+    const docSubscription = new DocSubscription('DraftImportWizard.hasTextInChapter');
+    try {
+      const textDoc: TextDoc = await this.projectService.getText(textDocId, docSubscription);
+      return textDoc.getNonEmptyVerses().length > 0;
+    } finally {
+      docSubscription.unsubscribe();
+    }
   }
 
   async startImport(): Promise<void> {
@@ -621,7 +656,8 @@ export class DraftImportWizardComponent implements OnInit {
       bookNum: book.bookNum,
       bookId: book.bookId,
       bookName: book.bookName,
-      totalChapters: this.booksWithExistingText.find(b => b.bookNum === book.bookNum)?.chaptersWithText.length ?? 0,
+      totalChapters:
+        this.booksWithExistingText.find(b => b.bookNum === book.bookNum)?.chapterNumbersWithText.length ?? 0,
       completedChapters: [],
       failedChapters: []
     }));

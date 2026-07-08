@@ -48,9 +48,14 @@
 
 .loading-container {
   display: flex;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
   min-height: 400px;
+}
+
+.loading-message {
+  margin-top: 16px;
 }
 
 .download-button {
@@ -128,4 +133,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.resolution-field {
+  --mat-form-field-container-vertical-padding: 8px;
+  --mat-form-field-container-height: 40px;
 }
